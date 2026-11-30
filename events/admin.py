@@ -3,12 +3,14 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
-from django.contrib.admin.utils import model_format_dict
+from django.contrib.admin.utils import model_format_dict, quote
 from django.contrib.admin.widgets import AdminSplitDateTime, FilteredSelectMultiple
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms import BaseInlineFormSet, ModelMultipleChoiceField
 from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from parler.admin import TranslatableAdmin
 from parler.forms import TranslatableModelForm
@@ -367,7 +369,7 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     )
     list_display = (
         "time",
-        "event",
+        "get_event_link",
         "venue",
         "get_enrolments",
         "get_attended_seats",
@@ -401,6 +403,13 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     )
     ordering = ("-time",)
     search_fields = ("event__translations__name",)
+
+    @admin.display(description=_("event"), ordering="event")
+    def get_event_link(self, obj):
+        if not obj.event_id:
+            return "-"
+        url = reverse("admin:events_event_change", args=[quote(obj.event_id)])
+        return format_html('<a href="{}">{}</a>', url, obj.event)
 
     @admin.display(description=_("enrolments"))
     def get_enrolments(self, obj):
