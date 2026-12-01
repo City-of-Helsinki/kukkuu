@@ -685,6 +685,11 @@ class Event(
                 self,
                 NotificationType.EVENT_PUBLISHED,
                 list(self.project.children.prefetch_related("guardians")),
+                # Fetched here, because the database connection of the sender
+                # thread does not see the uncommitted publication.
+                event_for_language=notification_service.fetch_again_in_each_language(
+                    self
+                ),
             )
 
     def _mark_published(self, registration_opens_at):
