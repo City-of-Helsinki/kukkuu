@@ -4,9 +4,14 @@ import pytest
 from django.core import mail
 from django.utils.timezone import now
 
-from common.tests.utils import assert_mails_match_snapshot
-from events.factories import EnrolmentFactory, OccurrenceFactory
+from children.factories import ChildWithGuardianFactory
+from common.tests.utils import (
+    assert_mails_match_snapshot,
+    create_notification_template_in_language,
+)
+from events.factories import EnrolmentFactory, EventFactory, OccurrenceFactory
 from subscriptions.factories import FreeSpotNotificationSubscriptionFactory
+from subscriptions.notifications import NotificationType
 from subscriptions.tests.utils import assert_child_has_subscriptions
 
 
@@ -114,3 +119,39 @@ def test_free_spot_notification_someone_unenrols(
     assert len(mail.outbox) == 1
     assert_mails_match_snapshot(snapshot)
     assert_child_has_subscriptions(child, other_subscription)
+
+
+@pytest.mark.django_db
+def test_free_spot_notification_relations_are_in_guardians_language(
+    mock_user_create_subscriptions_management_auth_token,
+    project,
+):
+    create_notification_template_in_language(
+        NotificationType.FREE_SPOT,
+        "sv",
+        subject="Free spot",
+        body_text="{{ subscription.occurrence.event.name }}",
+    )
+    event = EventFactory(
+        project=project,
+        name="Event fi",
+        published_at=now(),
+        capacity_per_occurrence=8,
+    )
+    event.create_translation("sv", name="Event sv")
+    occurrence = OccurrenceFactory(
+        event=event, time=now() + timedelta(days=14), capacity_override=6
+    )
+    EnrolmentFactory.create_batch(3, occurrence=occurrence)
+    child = ChildWithGuardianFactory(
+        project=project,
+        relationship__guardian__language="sv",
+        relationship__guardian__has_accepted_communication=True,
+    )
+    FreeSpotNotificationSubscriptionFactory(occurrence=occurrence, child=child)
+
+    occurrence.capacity_override = None
+    occurrence.save()
+
+    assert len(mail.outbox) == 1
+    assert mail.outbox[0].body == "Event sv"
