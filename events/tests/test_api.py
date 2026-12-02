@@ -4464,6 +4464,98 @@ def test_update_occurrence_mutation_syncs_back_to_event(
     assert event.ticket_system_url == "https://example.com/from-occ"
 
 
+def test_add_external_event_rejects_protocol_less_url(project_user_api_client, project):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["ticketSystem"] = {
+        "type": "TICKETMASTER",
+        "url": "www.google.com",
+        "endTime": "2025-10-10T12:00:00Z",
+    }
+    variables["input"].pop("capacityPerOccurrence", None)
+    initial_count = Event.objects.count()
+
+    executed = project_user_api_client.execute(
+        ADD_TICKETMASTER_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    assert Event.objects.count() == initial_count
+
+
+def test_update_external_event_rejects_protocol_less_url(project_user_api_client):
+    event = TicketmasterEventFactory(
+        ticket_system_url="https://example.com/old",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(event)
+    variables["input"]["ticketSystem"] = {
+        "url": "www.google.com",
+        "endTime": "2025-05-05T15:00:00Z",
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    event.refresh_from_db()
+    assert event.ticket_system_url == "https://example.com/old"
+
+
+def test_update_external_event_fixes_legacy_protocol_less_url(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory(
+        ticket_system_url="www.google.com",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+    occ = event.occurrences.first()
+
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(event)
+    variables["input"]["ticketSystem"] = {
+        "url": "https://www.google.com",
+        "endTime": "2025-05-05T15:00:00Z",
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert "errors" not in executed
+    event.refresh_from_db()
+    occ.refresh_from_db()
+    assert event.ticket_system_url == "https://www.google.com"
+    assert occ.ticket_system_url == "https://www.google.com"
+
+
+def test_publish_external_event_with_invalid_occurrence_url_returns_validation_error(
+    publisher_api_client,
+):
+    occurrence = OccurrenceFactory(
+        ticket_system_url="www.google.com",
+        event__ticket_system=Event.TICKETMASTER,
+    )
+
+    event_variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    event_variables["input"]["id"] = get_global_id(occurrence.event)
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_MUTATION, variables=event_variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    occurrence.event.refresh_from_db()
+    assert not occurrence.event.is_published()
+
+
 def test_event_group_invitation_message_with_notification_template(
     guardian_api_client, child_with_user_guardian, future
 ):
