@@ -499,7 +499,10 @@ class Event(
         )
 
     def clean(self):
-        from events.services import validate_event_and_event_group_project_match
+        from events.services import (
+            validate_event_and_event_group_project_match,
+            validate_ticket_system_url,
+        )
 
         validate_event_and_event_group_project_match(self)
 
@@ -521,6 +524,7 @@ class Event(
                     ),
                     code=TICKET_SYSTEM_URL_MISSING_ERROR,
                 )
+            validate_ticket_system_url(self.ticket_system_url)
             if not self.ticket_system_end_time:
                 raise ValidationError(
                     {
@@ -852,6 +856,10 @@ class Occurrence(TimestampedModel, SerializableMixin):
             raise ValidationError({"venue": msg})
 
     def _clean_ticket_system_url(self, event):
+        from events.services import validate_ticket_system_url
+
+        if event.is_external_ticket_system_event and self.ticket_system_url:
+            validate_ticket_system_url(self.ticket_system_url)
         if (
             event.published_at
             and event.is_external_ticket_system_event

@@ -66,7 +66,7 @@ class RandomExternalTicketSystemEventFactory(EventFactory):
         "random_element",
         elements=[choice[0] for choice in Event.EXTERNAL_TICKET_SYSTEM_CHOICES],
     )
-    ticket_system_url = factory.Faker("url")
+    ticket_system_url = factory.Faker("url", schemes=["https"])
     ticket_system_end_time = factory.LazyFunction(
         lambda: timezone.now() + timezone.timedelta(days=30)
     )
