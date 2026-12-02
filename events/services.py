@@ -7,6 +7,7 @@ from copy import deepcopy
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
+from django.core.validators import URLValidator
 from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import get_language
@@ -259,6 +260,23 @@ def validate_registration_opens_at_is_not_before_published_at(
     ):
         raise ValidationError(
             _("Registration opening time must not be before publication time"),
+            code=DATA_VALIDATION_ERROR,
+        )
+
+
+_TICKET_SYSTEM_URL_VALIDATOR = URLValidator(schemes=["https"])
+
+
+def validate_ticket_system_url(url: str) -> None:
+    """Raise ValidationError unless `url` is an absolute https URL."""
+    try:
+        _TICKET_SYSTEM_URL_VALIDATOR(url)
+    except ValidationError:
+        # Message-style (not dict-style) on purpose: the publish mutation
+        # reads `e.code` and `e.message`, which dict-style ValidationErrors
+        # do not have.
+        raise ValidationError(
+            _("Ticket system URL must be a valid URL starting with https://."),
             code=DATA_VALIDATION_ERROR,
         )
 
