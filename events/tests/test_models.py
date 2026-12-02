@@ -1276,6 +1276,79 @@ def test_external_event_requires_ticket_system_end_time():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "invalid_url",
+    [
+        "www.google.com",
+        "http://example.com",
+        "ftp://example.com",
+        "javascript:alert(1)",
+    ],
+)
+def test_external_event_rejects_invalid_ticket_system_url(invalid_url):
+    event = TicketmasterEventFactory(ticket_system_url=invalid_url)
+    with pytest.raises(ValidationError) as exc_info:
+        event.clean()
+    assert exc_info.value.code == "DATA_VALIDATION_ERROR"
+    assert "https://" in exc_info.value.message
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "valid_url",
+    ["https://example.com", "https://example.com/x?y=1"],
+)
+def test_external_event_accepts_valid_ticket_system_url(valid_url):
+    event = TicketmasterEventFactory(ticket_system_url=valid_url)
+    event.clean()
+
+
+@pytest.mark.django_db
+def test_internal_event_clean_ignores_ticket_system_url():
+    event = EventFactory(ticket_system_url="www.google.com")
+    event.clean()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("event_published", [False, True])
+@pytest.mark.parametrize(
+    "invalid_url",
+    [
+        "www.google.com",
+        "http://example.com",
+        "ftp://example.com",
+        "javascript:alert(1)",
+    ],
+)
+def test_occurrence_clean_rejects_invalid_ticket_system_url(
+    event_published, invalid_url
+):
+    occurrence = OccurrenceFactory.build(
+        event__ticket_system=Event.TICKETMASTER,
+        event__published_at=now() if event_published else None,
+        ticket_system_url=invalid_url,
+    )
+    with pytest.raises(ValidationError) as exc_info:
+        occurrence.clean()
+    assert exc_info.value.code == "DATA_VALIDATION_ERROR"
+    assert "https://" in exc_info.value.message
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "valid_url",
+    ["https://example.com", "https://example.com/x?y=1"],
+)
+def test_occurrence_clean_accepts_valid_ticket_system_url(valid_url):
+    occurrence = OccurrenceFactory.build(
+        event__ticket_system=Event.TICKETMASTER,
+        event__published_at=now(),
+        ticket_system_url=valid_url,
+    )
+    occurrence.clean()
+
+
+@pytest.mark.django_db
 def test_external_event_get_capacity_returns_zero():
     event = TicketmasterEventFactory()
     assert event.get_capacity() == 0
