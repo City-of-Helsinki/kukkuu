@@ -3,6 +3,8 @@ from functools import wraps
 from threading import Thread
 from typing import Optional
 
+from django.db import connections
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,12 +21,21 @@ def execute_in_background(
     """
 
     def decorator(target_function):
+        def run_and_close_connections(*args, **kwargs):
+            try:
+                target_function(*args, **kwargs)
+            finally:
+                # Django does not close database connections opened in this
+                # thread, so we close them here, see
+                # https://docs.djangoproject.com/en/5.2/ref/databases/#caveats
+                connections.close_all()
+
         @wraps(target_function)
         def start_thread(*args, **kwargs):
             logger.debug("Creating a new thread to execute a function in background...")
             thread = Thread(
                 name=thread_name,
-                target=target_function,
+                target=run_and_close_connections,
                 args=args,
                 kwargs=kwargs,
                 daemon=daemonic,
