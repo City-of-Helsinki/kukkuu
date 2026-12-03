@@ -6,7 +6,8 @@ from unittest import mock
 import pytest
 from django.core import mail
 from django.core.management import call_command
-from django.db import Error
+from django.db import Error, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone, translation
 from django.utils.timezone import now
 from freezegun import freeze_time
@@ -1123,61 +1124,63 @@ def test_event_group_publish_notification_relations_are_in_guardians_language(
 
 
 @pytest.mark.django_db
-def test_event_publish_passes_published_event_copies_to_sender(unpublished_event):
-    """
-    The sender thread of the event published notification has its own database
-    connection, which does not see the uncommitted publication. So the copies of
-    the event in each language are fetched before starting the thread.
-    """
-    registration_opens_at = now() + timedelta(days=1)
-    with mock.patch.object(
-        Event, "_send_event_notifications_to_guardians_in_background"
-    ) as send_in_background:
-        unpublished_event.publish(registration_opens_at=registration_opens_at)
-
-    event_for_language = send_in_background.call_args.kwargs["event_for_language"]
-    assert {
-        language: fresh_copy.get_current_language()
-        for language, fresh_copy in event_for_language.items()
-    } == {"fi": "fi", "sv": "sv", "en": "en"}
-    assert all(
-        fresh_copy.registration_opens_at == registration_opens_at
-        for fresh_copy in event_for_language.values()
-    )
-
-
-@pytest.mark.django_db
-def test_event_notification_uses_given_event_copy_for_its_language(
+def test_occurrence_cancelled_notification_venue_is_in_guardians_language(
+    project_user_api_client,
     project,
     mock_user_create_subscriptions_management_auth_token,
 ):
-    """
-    Test that the event published notification uses the event from
-    `event_for_language` for a guardian whose language is in it, and the event
-    fetched from the database for other guardians.
-    """
     child = _create_child_with_swedish_and_english_guardians(
-        project, NotificationType.EVENT_PUBLISHED, "{{ event.published_at.year }}"
+        project,
+        NotificationType.OCCURRENCE_CANCELLED,
+        "{{ occurrence.venue.name }} | {{ occurrence.event.name }}",
     )
-    # The years show which event is rendered: 2001 is saved in the database,
-    # 2002 is the passed event and 2003 is the Swedish copy. The last two are
-    # not saved.
-    event = EventFactory(project=project, published_at=now().replace(year=2001))
-    swedish_copy = Event.objects.get(pk=event.pk)
-    event.published_at = now().replace(year=2002)
-    swedish_copy.published_at = now().replace(year=2003)
+    event = _create_translated_project_and_event(project)
+    occurrence = OccurrenceFactory(event=event, time=now() + timedelta(days=14))
+    _create_translations(occurrence.venue, "Venue")
+    EnrolmentFactory(occurrence=occurrence, child=child)
+    variables = {"input": {"id": get_global_id(occurrence)}}
 
-    send_event_notifications_to_guardians(
-        event,
-        NotificationType.EVENT_PUBLISHED,
-        [child],
-        event_for_language={"sv": swedish_copy},
-    )
+    project_user_api_client.execute(DELETE_OCCURRENCE_MUTATION, variables=variables)
 
     assert {message.to[0]: message.body for message in mail.outbox} == {
-        "sv@example.com": "2003",  # From event_for_language["sv"].
-        "en@example.com": "2001",  # Fetched from the database.
+        "sv@example.com": "Venue sv | Event sv",
+        "en@example.com": "Venue en | Event en",
     }
+
+
+@pytest.mark.django_db
+def test_event_notification_does_not_refetch_child_per_guardian(
+    project,
+    mock_user_create_subscriptions_management_auth_token,
+):
+    for language in ("sv", "en"):
+        create_notification_template_in_language(
+            NotificationType.EVENT_PUBLISHED,
+            language,
+            subject="Subject",
+            body_text="{{ event.name }} | {{ child.project.name }}",
+        )
+    event = _create_translated_project_and_event(project)
+    children = [
+        ChildWithGuardianFactory(
+            project=project,
+            relationship__guardian__language=language,
+            relationship__guardian__has_accepted_communication=True,
+        )
+        for language in ("sv", "sv", "en", "en")
+    ]
+
+    with CaptureQueriesContext(connection) as queries:
+        send_event_notifications_to_guardians(
+            event, NotificationType.EVENT_PUBLISHED, children
+        )
+
+    assert len(mail.outbox) == 4
+    child_selects = [q["sql"] for q in queries if 'FROM "children_child"' in q["sql"]]
+    event_selects = [q["sql"] for q in queries if 'FROM "events_event"' in q["sql"]]
+    # One bulk Child query and one Event query per recipient language (sv, en).
+    assert len(child_selects) == 2
+    assert len(event_selects) == 2
 
 
 @pytest.mark.django_db

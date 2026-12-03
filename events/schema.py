@@ -1718,7 +1718,6 @@ class PublishEventMutation(graphene.relay.ClientIDMutation):
 
     @classmethod
     @project_user_required
-    @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
         event = get_obj_if_user_can_administer(info, kwargs["id"], Event)

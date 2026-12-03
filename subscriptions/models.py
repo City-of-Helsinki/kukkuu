@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING, Optional
 
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q, UniqueConstraint
 from django.utils.translation import gettext_lazy as _
 from helsinki_gdpr.models import SerializableMixin
@@ -52,18 +52,15 @@ class FreeSpotNotificationSubscriptionQuerySet(models.QuerySet):
 
     def send_notification(self):
         for subscription in self.select_related("occurrence__event"):
-            child = subscription.child
-            occurrence = subscription.occurrence
-
-            subscription.delete()
-
-            send_event_notifications_to_guardians(
-                subscription.occurrence.event,
-                NotificationType.FREE_SPOT,
-                child,
-                occurrence=occurrence,
-                subscription=subscription,
-            )
+            with transaction.atomic():
+                send_event_notifications_to_guardians(
+                    subscription.occurrence.event,
+                    NotificationType.FREE_SPOT,
+                    subscription.child,
+                    occurrence=subscription.occurrence,
+                    subscription=subscription,
+                )
+                subscription.delete()
 
 
 class FreeSpotNotificationSubscription(SerializableMixin, models.Model):
