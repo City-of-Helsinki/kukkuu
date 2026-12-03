@@ -685,11 +685,6 @@ class Event(
                 self,
                 NotificationType.EVENT_PUBLISHED,
                 list(self.project.children.prefetch_related("guardians")),
-                # Fetched here, because the database connection of the sender
-                # thread does not see the uncommitted publication.
-                event_for_language=notification_service.fetch_again_in_each_language(
-                    self
-                ),
             )
 
     def _mark_published(self, registration_opens_at):
@@ -952,22 +947,17 @@ class Occurrence(TimestampedModel, SerializableMixin):
         if not created:
             self.send_free_spot_notifications_if_needed()
 
+    @transaction.atomic
     def delete(self, *args, **kwargs):
         if self.time > timezone.now():
-            # this QS needs to be evaluated here, it would not work after the
-            # occurrence has been deleted
             children = list(self.children.all())
-
-            super().delete(*args, **kwargs)
-
             notification_service.send_event_notifications_to_guardians(
                 self.event,
                 NotificationType.OCCURRENCE_CANCELLED,
                 children,
                 occurrence=self,
             )
-        else:
-            super().delete(*args, **kwargs)
+        return super().delete(*args, **kwargs)
 
     def _get_annotated_or_compute(
         self,
