@@ -337,7 +337,7 @@ class EventGroup(
             self._send_event_group_notifications_to_guardians_in_background(
                 self,
                 NotificationType.EVENT_GROUP_PUBLISHED,
-                list(self.project.children.prefetch_related("guardians")),
+                list(self.project.children.all()),
                 # Pass the used registration_opens_at value to email template context:
                 registration_opens_at=registration_opens_at,
             )
@@ -684,7 +684,7 @@ class Event(
             self._send_event_notifications_to_guardians_in_background(
                 self,
                 NotificationType.EVENT_PUBLISHED,
-                list(self.project.children.prefetch_related("guardians")),
+                list(self.project.children.all()),
             )
 
     def _mark_published(self, registration_opens_at):
