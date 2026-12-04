@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 from django.core import mail
 from django.core.management import call_command
-from django.db import Error, connection
+from django.db import Error, connection, connections
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone, translation
 from django.utils.timezone import now
@@ -233,6 +233,50 @@ def test_event_publish_notification(
         f"Registration opens: {expected_opening_time}" in message.body
         for message in mail.outbox
     )
+
+
+@pytest.mark.django_db(transaction=True)  # transaction=True for threading
+def test_event_publish_is_committed_when_sender_thread_is_started(
+    publisher_api_client,
+    unpublished_event,
+):
+    """
+    The sender thread has its own database connection and reads the event from
+    the database, so the publication must be committed before the thread is
+    started. This fails if the publish mutation is run in an outer transaction.
+    The thread is not started here, so the check does not depend on timing.
+    """
+    seen_published_at = []
+
+    def read_published_at_with_another_connection(event, *args, **kwargs):
+        def read():
+            try:
+                seen_published_at.append(
+                    Event.objects.get(pk=event.pk).published_at,
+                )
+            finally:
+                connections.close_all()
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        reader.join()
+
+    variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    variables["input"]["id"] = to_global_id("EventNode", unpublished_event.id)
+
+    with mock.patch.object(
+        Event,
+        "_send_event_notifications_to_guardians_in_background",
+        autospec=True,
+        side_effect=read_published_at_with_another_connection,
+    ):
+        executed = publisher_api_client.execute(
+            PUBLISH_EVENT_MUTATION, variables=variables
+        )
+
+    assert "errors" not in executed
+    assert len(seen_published_at) == 1
+    assert seen_published_at[0] is not None
 
 
 @pytest.mark.django_db(transaction=True)  # transaction=True for threading
@@ -1183,6 +1227,50 @@ def test_event_notification_does_not_refetch_child_per_guardian(
     ]
     # One bulk Child query and one Event query per recipient language (sv, en),
     # plus a single prefetched Guardian query across all children.
+    assert len(child_selects) == 2
+    assert len(event_selects) == 2
+    assert len(guardian_selects) == 1
+
+
+@pytest.mark.django_db
+def test_event_group_notification_does_not_refetch_per_guardian(
+    project,
+    mock_user_create_subscriptions_management_auth_token,
+):
+    for language in ("sv", "en"):
+        create_notification_template_in_language(
+            NotificationType.EVENT_GROUP_PUBLISHED,
+            language,
+            subject="Subject",
+            body_text="{{ event_group.name }} | {{ events[0].obj.name }}",
+        )
+    event_group = EventGroupFactory(project=project, name="Group fi")
+    event = EventFactory(project=project, event_group=event_group, name="Event fi")
+    _create_translations(event_group, "Group")
+    _create_translations(event, "Event")
+    children = [
+        ChildWithGuardianFactory(
+            project=project,
+            relationship__guardian__language=language,
+            relationship__guardian__has_accepted_communication=True,
+        )
+        for language in ("sv", "sv", "en", "en")
+    ]
+
+    with CaptureQueriesContext(connection) as queries:
+        send_event_group_notifications_to_guardians(
+            event_group, NotificationType.EVENT_GROUP_PUBLISHED, children
+        )
+
+    assert len(mail.outbox) == 4
+    child_selects = [q["sql"] for q in queries if 'FROM "children_child"' in q["sql"]]
+    event_selects = [q["sql"] for q in queries if 'FROM "events_event"' in q["sql"]]
+    guardian_selects = [
+        q["sql"] for q in queries if 'FROM "users_guardian"' in q["sql"]
+    ]
+    # One bulk Child query and one query for the events of the group per
+    # recipient language (sv, en), plus a single prefetched Guardian query
+    # across all children.
     assert len(child_selects) == 2
     assert len(event_selects) == 2
     assert len(guardian_selects) == 1
