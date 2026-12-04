@@ -2,22 +2,29 @@ import itertools
 from copy import deepcopy
 from datetime import datetime, timedelta
 from typing import Dict
+from unittest.mock import MagicMock
 
 import pytest
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory
-from django.utils import timezone
+from django.utils import timezone, translation
 from django.utils.timezone import now
-from django.utils.translation import activate
+from django_ilmoitin.dummy_context import dummy_context
+from django_ilmoitin.models import NotificationTemplate
+from django_ilmoitin.utils import render_notification_template
 from freezegun import freeze_time
 from graphql_relay import to_global_id
+from guardian.shortcuts import assign_perm
 from parler.utils.context import switch_language
 
+from children.cache import ChildRequestCache
 from children.factories import ChildWithGuardianFactory
 from children.models import Child
 from common.tests.utils import assert_match_error_code, assert_permission_denied
 from common.utils import get_global_id
+from events.consts import NotificationType
 from events.factories import (
     EnrolmentFactory,
     EventFactory,
@@ -29,6 +36,7 @@ from events.factories import (
     TixlyEventFactory,
 )
 from events.models import Enrolment, Event, EventGroup, Occurrence, TicketSystemPassword
+from events.schema import EventNode, OccurrenceNode
 from events.tests.mutations import (
     ADD_EVENT_GROUP_MUTATION,
     ADD_EVENT_MUTATION,
@@ -51,19 +59,27 @@ from events.tests.mutations import (
     UPDATE_TICKETMASTER_EVENT_MUTATION,
 )
 from events.tests.queries import (
+    CAN_CHILD_ENROLL_EVENT_GROUP_QUERY,
     CAN_CHILD_ENROLL_EVENT_QUERY,
-    EVENT_GROUP_EVENTS_FILTER_QUERY,
+    CHILD_UPCOMING_EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+    EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+    EVENT_GROUP_INVITATION_MESSAGE_WITH_FORMAT_QUERY,
     EVENT_GROUP_QUERY,
+    EVENT_OCCURRENCES_ACCESSIBILITIES_QUERY,
     EVENT_QUERY,
     EVENT_TICKET_SYSTEM_HAS_ANY_FREE_PASSWORDS_QUERY,
     EVENT_TICKET_SYSTEM_PASSWORD_COUNTS_QUERY,
     EVENT_TICKET_SYSTEM_PASSWORD_QUERY,
+    EVENT_TICKET_SYSTEM_URL_QUERY,
     EVENTS_AND_EVENT_GROUPS_SIMPLE_QUERY,
     EVENTS_FILTER_QUERY,
     EVENTS_QUERY,
+    EVENTS_THEME_PATHS_QUERY,
     GET_ENROLMENT_REFERENCE_ID_QUERY,
+    OCCURRENCE_ACCESSIBILITIES_QUERY,
     OCCURRENCE_QUERY,
     OCCURRENCE_TICKET_SYSTEM_QUERY,
+    OCCURRENCES_ACCESSIBILITIES_QUERY,
     OCCURRENCES_COUNTS_QUERY_TEMPLATE,
     OCCURRENCES_FILTER_QUERY,
     OCCURRENCES_QUERY,
@@ -88,6 +104,7 @@ from kukkuu.consts import (
     PAST_ENROLMENT_ERROR,
     PAST_OCCURRENCE_ERROR,
     PERMISSION_DENIED_ERROR,
+    REGISTRATION_NOT_OPEN_ERROR,
     SINGLE_EVENTS_DISALLOWED_ERROR,
     TICKET_SYSTEM_PASSWORD_ALREADY_ASSIGNED_ERROR,
     TICKET_SYSTEM_PASSWORD_NOTHING_TO_IMPORT_ERROR,
@@ -95,17 +112,39 @@ from kukkuu.consts import (
 )
 from kukkuu.exceptions import EnrolmentReferenceIdDoesNotExist
 from kukkuu.views import SentryGraphQLView
+from languages.models import Language
+from languages.services import LanguageService
+from notification_importers.notification_importer import NotificationFileImporter
 from projects.factories import ProjectFactory
-from projects.models import Project
+from projects.models import Project, ProjectPermission
 from subscriptions.factories import FreeSpotNotificationSubscriptionFactory
+from tags.factories import AccessibilityFactory, ThemePathFactory
 from users.factories import GuardianFactory
-from venues.factories import VenueFactory
+from venues.factories import SystemVenueFactory, VenueFactory
 
 
 @pytest.fixture(autouse=True)
 def autouse_db(db):
     pass
 
+
+@pytest.fixture(autouse=True)
+def rhythm_theme_path(autouse_db):
+    # Rows seeded by the migration are flushed by transaction=True tests, so
+    # set the translations to get the same data regardless of test order.
+    return ThemePathFactory(
+        slug="rhythm",
+        name="Rytmi",
+        description="",
+        translations={
+            "fi": {"name": "Rytmi"},
+            "sv": {"name": "Rytm"},
+            "en": {"name": "Rhythm"},
+        },
+    )
+
+
+RHYTHM_THEME_PATH_ID = to_global_id("ThemePathNode", "rhythm")
 
 ADD_EVENT_VARIABLES = {
     "input": {
@@ -122,6 +161,7 @@ ADD_EVENT_VARIABLES = {
         "participantsPerInvite": "FAMILY",
         "capacityPerOccurrence": 30,
         "projectId": "",
+        "themePathIds": [RHYTHM_THEME_PATH_ID],
     }
 }
 
@@ -152,11 +192,26 @@ UPDATE_EVENT_VARIABLES = {
 }
 
 
-PUBLISH_EVENT_VARIABLES = {"input": {"id": ""}}
+# Later than the frozen test time, see common.tests.conftest.setup_test_environment
+REGISTRATION_OPENS_AT = "2020-12-24T12:00:00+00:00"
+
+PUBLISH_EVENT_VARIABLES = {
+    "input": {"id": "", "registrationOpensAt": REGISTRATION_OPENS_AT}
+}
+
+PUBLISH_EVENT_GROUP_VARIABLES = {
+    "input": {"id": "", "registrationOpensAt": REGISTRATION_OPENS_AT}
+}
 
 ADD_OCCURRENCE_VARIABLES = {
     "input": {"eventId": "", "venueId": "", "time": "1986-12-12T16:40:48+00:00"}
 }
+
+
+def get_language_ids(*alpha_3_codes):
+    return [
+        get_global_id(Language.objects.get(alpha_3_code=code)) for code in alpha_3_codes
+    ]
 
 
 UPDATE_OCCURRENCE_VARIABLES = {
@@ -165,7 +220,6 @@ UPDATE_OCCURRENCE_VARIABLES = {
         "eventId": "",
         "venueId": "",
         "time": "1986-12-12T16:40:48+00:00",
-        "occurrenceLanguage": "SV",
         "capacityOverride": 5,
     }
 }
@@ -254,6 +308,97 @@ def test_event_query_can_child_enroll(
     )
 
     assert executed["data"]["event"]["canChildEnroll"] is False
+    assert executed["data"]["event"]["enrolmentDeniedReason"] == (
+        "ALREADY_JOINED_EVENT_GROUP"
+    )
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+def test_event_query_registration_opens_at(
+    guardian_api_client, child_with_user_guardian, future, registration_open
+):
+    """A published event is visible before its registration opens, but children
+    can enrol only after that.
+    """
+    registration_opens_at = now() if registration_open else future
+    occurrence = OccurrenceFactory(
+        time=future,
+        event__published_at=now(),
+        event__registration_opens_at=registration_opens_at,
+    )
+
+    executed = guardian_api_client.execute(
+        CAN_CHILD_ENROLL_EVENT_QUERY,
+        variables={
+            "id": get_global_id(occurrence.event),
+            "childId": get_global_id(child_with_user_guardian),
+        },
+    )
+
+    assert executed["data"]["event"]["registrationOpensAt"] == (
+        registration_opens_at.isoformat()
+    )
+    assert executed["data"]["event"]["canChildEnroll"] is registration_open
+    assert executed["data"]["event"]["enrolmentDeniedReason"] == (
+        None if registration_open else "REGISTRATION_NOT_OPEN"
+    )
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+def test_event_group_query_can_child_enroll_registration_opens_at(
+    guardian_api_client, child_with_user_guardian, future, registration_open
+):
+    """An event group can be enrolled to only when registration is open for at
+    least one of its published events.
+    """
+    event_group = EventGroupFactory(published_at=now())
+    OccurrenceFactory(
+        time=future,
+        event__published_at=now(),
+        event__registration_opens_at=now() if registration_open else future,
+        event__event_group=event_group,
+    )
+
+    executed = guardian_api_client.execute(
+        CAN_CHILD_ENROLL_EVENT_GROUP_QUERY,
+        variables={
+            "id": get_global_id(event_group),
+            "childId": get_global_id(child_with_user_guardian),
+        },
+    )
+
+    assert executed["data"]["eventGroup"]["canChildEnroll"] is registration_open
+    assert executed["data"]["eventGroup"]["enrolmentDeniedReason"] == (
+        None if registration_open else "REGISTRATION_NOT_OPEN"
+    )
+
+
+def test_add_event_cannot_set_registration_opens_at(
+    project_user_api_client, project, future
+):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["registrationOpensAt"] = future.isoformat()
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert "registrationOpensAt" in executed["errors"][0]["message"]
+    assert not Event.objects.filter(registration_opens_at__isnull=False).exists()
+
+
+def test_update_event_cannot_set_registration_opens_at(
+    project_user_api_client, unpublished_event, future
+):
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event)
+    variables["input"]["registrationOpensAt"] = future.isoformat()
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert "registrationOpensAt" in executed["errors"][0]["message"]
+    assert not Event.objects.filter(registration_opens_at__isnull=False).exists()
 
 
 def test_occurrences_query_unauthenticated(api_client):
@@ -361,6 +506,62 @@ def test_add_internal_ticket_system_event_capacity_required(
     assert "Capacity" in str(executed)
 
 
+def test_add_event_theme_paths(project_user_api_client, project):
+    story = ThemePathFactory(slug="story", name="Tarina")
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["themePathIds"] = [
+        RHYTHM_THEME_PATH_ID,
+        get_global_id(story),
+    ]
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert "errors" not in executed, executed["errors"]
+    assert set(Event.objects.get().theme_paths.values_list("slug", flat=True)) == {
+        "rhythm",
+        "story",
+    }
+
+
+@pytest.mark.parametrize("theme_path_input", [{}, {"themePathIds": None}])
+def test_add_event_requires_theme_path_ids(
+    project_user_api_client, project, theme_path_input
+):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    del variables["input"]["themePathIds"]
+    variables["input"].update(theme_path_input)
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert "themePathIds" in str(executed["errors"])
+    assert not Event.objects.exists()
+
+
+@pytest.mark.parametrize(
+    ("theme_path_ids", "error_code"),
+    [
+        ([], DATA_VALIDATION_ERROR),
+        (
+            [to_global_id("ThemePathNode", "no_such_theme_path")],
+            OBJECT_DOES_NOT_EXIST_ERROR,
+        ),
+    ],
+)
+def test_add_event_rejects_invalid_theme_paths(
+    project_user_api_client, project, theme_path_ids, error_code
+):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["themePathIds"] = theme_path_ids
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert_match_error_code(executed, error_code)
+    assert not Event.objects.exists()
+
+
 def test_add_ticketmaster_event(snapshot, project_user_api_client, project):
     variables = deepcopy(ADD_EVENT_VARIABLES)
     variables["input"]["projectId"] = get_global_id(project)
@@ -380,6 +581,7 @@ def test_add_ticketmaster_event(snapshot, project_user_api_client, project):
 
 def test_add_occurrence_permission_denied(unauthorized_user_api_client, event, venue):
     occurrence_variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    occurrence_variables["input"]["languageIds"] = get_language_ids("fin")
     occurrence_variables["input"]["eventId"] = to_global_id("EventNode", event.id)
     occurrence_variables["input"]["venueId"] = to_global_id("VenueNode", venue.id)
 
@@ -391,6 +593,7 @@ def test_add_occurrence_permission_denied(unauthorized_user_api_client, event, v
 
 def test_add_occurrence_project_user(snapshot, project_user_api_client, event, venue):
     occurrence_variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    occurrence_variables["input"]["languageIds"] = get_language_ids("swe", "fin")
     occurrence_variables["input"]["eventId"] = to_global_id("EventNode", event.id)
     occurrence_variables["input"]["venueId"] = to_global_id("VenueNode", venue.id)
     executed = project_user_api_client.execute(
@@ -403,6 +606,7 @@ def test_add_occurrence_different_year(project_user_api_client, event, venue):
     """All occurrences have to be within the same calendar year."""
     OccurrenceFactory(time=timezone.now(), venue=venue, event=event)
     occurrence_variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    occurrence_variables["input"]["languageIds"] = get_language_ids("fin")
     occurrence_variables["input"]["eventId"] = to_global_id("EventNode", event.id)
     occurrence_variables["input"]["venueId"] = to_global_id("VenueNode", venue.id)
     occurrence_variables["input"]["time"] = (
@@ -447,9 +651,10 @@ def test_update_occurrence_different_year(
         assert_match_error_code(executed, OCCURRENCE_MISMATCH_ERROR)
 
 
-def test_add_occurrence_ticket_system_url(snapshot, project_user_api_client, venue):
+def test_add_occurrence_ticket_system_url(project_user_api_client, venue):
     event = EventFactory(ticket_system=Event.TICKETMASTER)
     variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
     variables["input"]["eventId"] = get_global_id(event)
     variables["input"]["venueId"] = get_global_id(venue)
     variables["input"]["ticketSystem"] = {"url": "https://example.com"}
@@ -458,7 +663,322 @@ def test_add_occurrence_ticket_system_url(snapshot, project_user_api_client, ven
         ADD_OCCURRENCE_MUTATION, variables=variables
     )
 
-    snapshot.assert_match(executed)
+    assert executed.get("errors") is not None
+    assert "Cannot add occurrences to an external ticket system event" in str(
+        executed["errors"]
+    )
+
+
+def test_add_occurrence_accessibilities(project_user_api_client, event, venue):
+    first = AccessibilityFactory(slug="first")
+    second = AccessibilityFactory(slug="second")
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"]["accessibilityIds"] = [
+        get_global_id(first),
+        get_global_id(second),
+    ]
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    occurrence = executed["data"]["addOccurrence"]["occurrence"]
+    assert occurrence["accessibilities"] == [{"slug": "first"}, {"slug": "second"}]
+
+
+def test_add_occurrence_unknown_accessibility(project_user_api_client, event, venue):
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"]["accessibilityIds"] = [
+        to_global_id("AccessibilityNode", "unknown")
+    ]
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, OBJECT_DOES_NOT_EXIST_ERROR)
+
+
+@pytest.mark.parametrize(
+    "accessibility_input",
+    [{}, {"accessibilityIds": None}],
+    ids=["omitted", "null"],
+)
+def test_update_occurrence_keeps_accessibilities(
+    project_user_api_client, accessibility_input
+):
+    a = AccessibilityFactory(slug="a")
+    b = AccessibilityFactory(slug="b")
+    occurrence = OccurrenceFactory(accessibilities=[a, b])
+    variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"]["id"] = get_global_id(occurrence)
+    variables["input"]["eventId"] = get_global_id(occurrence.event)
+    variables["input"]["venueId"] = get_global_id(occurrence.venue)
+    variables["input"].update(accessibility_input)
+    assert variables["input"].get("accessibilityIds", None) is None
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    updated = executed["data"]["updateOccurrence"]["occurrence"]
+    assert updated["accessibilities"] == [{"slug": "a"}, {"slug": "b"}]
+
+
+@pytest.mark.parametrize(
+    ("initial_slugs", "sent_slugs", "expected_slugs"),
+    [
+        pytest.param(["a", "b"], [], [], id="empty-list-removes-all"),
+        pytest.param(["a", "b"], ["c"], ["c"], id="replaces-with-less"),
+        pytest.param(["a"], ["a", "b"], ["a", "b"], id="replaces-with-more"),
+    ],
+)
+def test_update_occurrence_sets_accessibilities(
+    project_user_api_client, initial_slugs, sent_slugs, expected_slugs
+):
+    accessibilities = {
+        slug: AccessibilityFactory(slug=slug) for slug in {*initial_slugs, *sent_slugs}
+    }
+    occurrence = OccurrenceFactory(
+        accessibilities=[accessibilities[slug] for slug in initial_slugs]
+    )
+    variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"]["id"] = get_global_id(occurrence)
+    variables["input"]["eventId"] = get_global_id(occurrence.event)
+    variables["input"]["venueId"] = get_global_id(occurrence.venue)
+    variables["input"]["accessibilityIds"] = [
+        to_global_id("AccessibilityNode", slug) for slug in sent_slugs
+    ]
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    updated = executed["data"]["updateOccurrence"]["occurrence"]
+    assert [a["slug"] for a in updated["accessibilities"]] == expected_slugs
+
+
+@pytest.mark.parametrize(
+    "alpha_3_codes",
+    [("fin",), ("swe", "fin"), ("fin", "swe", "eng")],
+    ids=["one_lang", "two_langs", "three_langs"],
+)
+def test_add_occurrence_languages(project_user_api_client, event, venue, alpha_3_codes):
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"]["languageIds"] = get_language_ids(*alpha_3_codes)
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    occurrence = executed["data"]["addOccurrence"]["occurrence"]
+    assert {language["alpha3Code"] for language in occurrence["languages"]} == set(
+        alpha_3_codes
+    )
+
+
+@pytest.mark.parametrize(
+    "language_input",
+    [{}, {"languageIds": None}],
+    ids=["omitted", "null"],
+)
+def test_add_occurrence_language_ids_is_required_by_the_schema(
+    project_user_api_client, event, venue, language_input
+):
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"].update(language_input)
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    assert "languageIds" in str(executed["errors"])
+    assert not Occurrence.objects.exists()
+
+
+def test_add_occurrence_requires_at_least_one_language(
+    project_user_api_client, event, venue
+):
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"]["languageIds"] = []
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "An occurrence needs at least one language." in str(executed["errors"])
+    assert not Occurrence.objects.exists()
+
+
+def test_add_occurrence_rejects_language_that_can_not_be_occurrence_language(
+    project_user_api_client, event, venue
+):
+    language = LanguageService.create_from_language_code("deu").language
+    language.can_be_occurrence_language = False
+    language.save()
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(venue)
+    variables["input"]["languageIds"] = [get_global_id(language)]
+
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert 'Language "deu" can not be chosen as an occurrence language.' in str(
+        executed["errors"]
+    )
+    assert not Occurrence.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "language_input",
+    [{}, {"languageIds": None}],
+    ids=["omitted", "null"],
+)
+def test_update_occurrence_keeps_languages(project_user_api_client, language_input):
+    swe = Language.objects.get(alpha_3_code="swe")
+    eng = Language.objects.get(alpha_3_code="eng")
+    occurrence = OccurrenceFactory(languages=[swe, eng])
+    variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"]["id"] = get_global_id(occurrence)
+    variables["input"]["eventId"] = get_global_id(occurrence.event)
+    variables["input"]["venueId"] = get_global_id(occurrence.venue)
+    variables["input"].update(language_input)
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    updated = executed["data"]["updateOccurrence"]["occurrence"]
+    assert {language["alpha3Code"] for language in updated["languages"]} == {
+        "swe",
+        "eng",
+    }
+
+
+def test_update_occurrence_replaces_languages(project_user_api_client):
+    occurrence = OccurrenceFactory(languages=[Language.objects.get(alpha_3_code="fin")])
+    variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"]["id"] = get_global_id(occurrence)
+    variables["input"]["eventId"] = get_global_id(occurrence.event)
+    variables["input"]["venueId"] = get_global_id(occurrence.venue)
+    variables["input"]["languageIds"] = get_language_ids("swe", "eng")
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    updated = executed["data"]["updateOccurrence"]["occurrence"]
+    assert {language["alpha3Code"] for language in updated["languages"]} == {
+        "swe",
+        "eng",
+    }
+
+
+def test_update_occurrence_requires_at_least_one_language(project_user_api_client):
+    occurrence = OccurrenceFactory()
+    variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"]["id"] = get_global_id(occurrence)
+    variables["input"]["eventId"] = get_global_id(occurrence.event)
+    variables["input"]["venueId"] = get_global_id(occurrence.venue)
+    variables["input"]["languageIds"] = []
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "An occurrence needs at least one language." in str(executed["errors"])
+    assert [language.alpha_3_code for language in occurrence.languages.all()] == ["fin"]
+
+
+def test_occurrences_query_returns_accessibilities(project_user_api_client):
+    first = AccessibilityFactory(slug="first", name="Ensimmäinen")
+    second = AccessibilityFactory(slug="second", name="Toinen")
+    OccurrenceFactory(accessibilities=[first, second])
+
+    executed = project_user_api_client.execute(OCCURRENCES_ACCESSIBILITIES_QUERY)
+
+    occurrence = executed["data"]["occurrences"]["edges"][0]["node"]
+    assert occurrence["accessibilities"] == [
+        {"slug": "first", "name": "Ensimmäinen"},
+        {"slug": "second", "name": "Toinen"},
+    ]
+
+
+def test_occurrence_query_returns_accessibilities(project_user_api_client):
+    first = AccessibilityFactory(slug="first", name="Ensimmäinen")
+    second = AccessibilityFactory(slug="second", name="Toinen")
+    occurrence = OccurrenceFactory(accessibilities=[first, second])
+
+    executed = project_user_api_client.execute(
+        OCCURRENCE_ACCESSIBILITIES_QUERY,
+        variables={"id": get_global_id(occurrence)},
+    )
+
+    assert executed["data"]["occurrence"]["accessibilities"] == [
+        {"slug": "first", "name": "Ensimmäinen"},
+        {"slug": "second", "name": "Toinen"},
+    ]
+
+
+def test_event_occurrences_query_returns_accessibilities(project_user_api_client):
+    first = AccessibilityFactory(slug="first", name="Ensimmäinen")
+    second = AccessibilityFactory(slug="second", name="Toinen")
+    occurrence = OccurrenceFactory(accessibilities=[first, second])
+
+    executed = project_user_api_client.execute(
+        EVENT_OCCURRENCES_ACCESSIBILITIES_QUERY,
+        variables={"id": get_global_id(occurrence.event)},
+    )
+
+    node = executed["data"]["event"]["occurrences"]["edges"][0]["node"]
+    assert node["accessibilities"] == [
+        {"slug": "first", "name": "Ensimmäinen"},
+        {"slug": "second", "name": "Toinen"},
+    ]
+
+
+def test_occurrence_accessibilities_resolver_does_not_query_per_accessibility(
+    django_assert_num_queries,
+):
+    """The accessibilities and all their translations are loaded in 2 queries.
+
+    Not 1 query for the accessibilities plus 1 per accessibility for its
+    translations, which is what happens when the occurrence has no prefetch.
+    """
+    translations = {
+        "fi": {"name": "Nimi", "description": "Kuvaus"},
+        "sv": {"name": "Namn", "description": "Beskrivning"},
+        "en": {"name": "Name", "description": "Description"},
+    }
+    occurrence = OccurrenceFactory(
+        accessibilities=[
+            AccessibilityFactory(slug=slug, translations=translations)
+            for slug in ["a", "b", "c"]
+        ]
+    )
+    occurrence = Occurrence.objects.get(pk=occurrence.pk)
+
+    with django_assert_num_queries(2):
+        accessibilities = OccurrenceNode.resolve_accessibilities(occurrence, None)
+        for accessibility in accessibilities:
+            list(accessibility.translations.all())
 
 
 def test_update_occurrence_permission_denied(api_client, user_api_client):
@@ -498,7 +1018,11 @@ def test_update_occurrence_ticket_system_url(
         event__published_at=now() if published else None,
         ticket_system_url="https://original.example.com",
     )
+    if occurrence.venue.created_at != now():
+        occurrence.venue.created_at = now()
+        occurrence.venue.save(update_fields=["created_at"])
     variables = deepcopy(UPDATE_OCCURRENCE_VARIABLES)
+    variables["input"].pop("capacityOverride", None)
     variables["input"]["id"] = get_global_id(occurrence)
     variables["input"]["eventId"] = get_global_id(occurrence.event)
     variables["input"]["venueId"] = get_global_id(occurrence.venue)
@@ -529,11 +1053,18 @@ def test_delete_occurrence_permission_denied(api_client, user_api_client):
 
 
 def test_delete_occurrence_project_user(project_user_api_client, occurrence):
+    child = ChildWithGuardianFactory(project=occurrence.event.project)
+    EnrolmentFactory(occurrence=occurrence, child=child)
+    context = project_user_api_client.context
+    ChildRequestCache.set(context, child)
+    assert ChildRequestCache.get(context, child.id) == child
+
     project_user_api_client.execute(
         DELETE_OCCURRENCE_MUTATION,
         variables={"input": {"id": to_global_id("OccurrenceNode", occurrence.id)}},
     )
     assert Occurrence.objects.count() == 0
+    assert ChildRequestCache.get(context, child.id) is None
 
 
 def test_update_event_permission_denied(api_client, user_api_client):
@@ -560,6 +1091,7 @@ def test_update_event_project_user(
     executed = project_user_api_client.execute(
         UPDATE_EVENT_MUTATION, variables=event_variables
     )
+    assert "errors" not in executed, executed["errors"]
     assert executed["data"]["updateEvent"]["event"]["id"] == event_node_id
     assert executed["data"]["updateEvent"]["event"]["eventGroup"]["id"] == (
         event_group_node_id
@@ -586,6 +1118,57 @@ def test_update_event_ready_for_event_group_publishing(
     # the event group id should be still set
     event.refresh_from_db()
     assert event.event_group.id == event_group.id
+
+
+def test_update_event_replaces_theme_paths(project_user_api_client, project):
+    rhythm = ThemePathFactory(slug="rhythm", name="Rytmi")
+    story = ThemePathFactory(slug="story", name="Tarina")
+    event = EventFactory(project=project, theme_paths=[rhythm])
+    variables = {
+        "input": {"id": get_global_id(event), "themePathIds": [get_global_id(story)]}
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert "errors" not in executed, executed["errors"]
+    assert list(event.theme_paths.values_list("slug", flat=True)) == ["story"]
+
+
+@pytest.mark.parametrize("source_slugs", [[], ["rhythm", "story"]])
+def test_update_event_without_theme_paths_keeps_them(
+    project_user_api_client, project, source_slugs
+):
+    event = EventFactory(
+        project=project,
+        ready_for_event_group_publishing=False,
+        theme_paths=[ThemePathFactory(slug=slug) for slug in source_slugs],
+    )
+    variables = {
+        "input": {"id": get_global_id(event), "readyForEventGroupPublishing": True}
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert "errors" not in executed, executed["errors"]
+    assert set(event.theme_paths.values_list("slug", flat=True)) == set(source_slugs)
+
+
+def test_update_event_rejects_empty_theme_paths(project_user_api_client, project):
+    rhythm = ThemePathFactory(slug="rhythm", name="Rytmi")
+    event = EventFactory(project=project, theme_paths=[rhythm])
+    variables = {"input": {"id": get_global_id(event), "themePathIds": []}}
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "At least one theme path is required." in str(executed["errors"])
+    assert list(event.theme_paths.values_list("slug", flat=True)) == ["rhythm"]
 
 
 def test_update_ticketmaster_event(snapshot, project_user_api_client):
@@ -745,13 +1328,74 @@ def test_publish_event(snapshot, publisher_api_client, unpublished_event):
     assert_match_error_code(executed, EVENT_ALREADY_PUBLISHED_ERROR)
 
 
+def test_publish_event_registration_opens_at_past_is_rejected(
+    publisher_api_client, unpublished_event
+):
+    registration_opens_at = now() - timedelta(microseconds=1)
+    variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(PUBLISH_EVENT_MUTATION, variables=variables)
+
+    unpublished_event.refresh_from_db()
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert not unpublished_event.is_published()
+    assert unpublished_event.registration_opens_at is None
+
+
+def test_publish_event_registration_opens_at_now_is_accepted(
+    publisher_api_client, unpublished_event
+):
+    registration_opens_at = now()
+    variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(PUBLISH_EVENT_MUTATION, variables=variables)
+
+    unpublished_event.refresh_from_db()
+    assert "errors" not in executed
+    assert unpublished_event.is_published()
+    assert unpublished_event.registration_opens_at == registration_opens_at
+
+
+def test_publish_event_registration_opens_at_without_timezone_is_rejected(
+    publisher_api_client, unpublished_event
+):
+    registration_opens_at = (now() + timedelta(days=1)).replace(tzinfo=None)
+    variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(PUBLISH_EVENT_MUTATION, variables=variables)
+
+    unpublished_event.refresh_from_db()
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert not unpublished_event.is_published()
+    assert unpublished_event.registration_opens_at is None
+
+
+def test_publish_event_registration_opens_at_required(
+    publisher_api_client, unpublished_event
+):
+    variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event)
+    variables["input"].pop("registrationOpensAt")
+
+    executed = publisher_api_client.execute(PUBLISH_EVENT_MUTATION, variables=variables)
+
+    unpublished_event.refresh_from_db()
+    assert "registrationOpensAt" in executed["errors"][0]["message"]
+    assert not unpublished_event.is_published()
+
+
 @pytest.mark.parametrize("url_missing", (True, False))
 def test_publish_ticketmaster_event(snapshot, publisher_api_client, url_missing):
     occurrence = OccurrenceFactory(
         ticket_system_url="" if url_missing else "https://example.com",
         event__ticket_system=Event.TICKETMASTER,
     )
-    OccurrenceFactory(ticket_system_url="https://example.com", event=occurrence.event)
 
     event_variables = deepcopy(PUBLISH_EVENT_VARIABLES)
     event_variables["input"]["id"] = get_global_id(occurrence.event)
@@ -777,6 +1421,157 @@ def test_event_filter_by_project(
     )
 
     snapshot.assert_match(executed)
+
+
+def test_event_theme_paths(project_user_api_client, project):
+    rhythm = ThemePathFactory(slug="rhythm", name="Rytmi", sort_order=1)
+    story = ThemePathFactory(slug="story", name="Tarina", sort_order=2)
+    EventFactory(name="Both", project=project, theme_paths=[story, rhythm])
+
+    executed = project_user_api_client.execute(EVENTS_THEME_PATHS_QUERY)
+
+    assert executed == {
+        "data": {
+            "events": {
+                "edges": [
+                    {
+                        "node": {
+                            "name": "Both",
+                            "themePaths": [
+                                {"slug": "rhythm", "name": "Rytmi"},
+                                {"slug": "story", "name": "Tarina"},
+                            ],
+                        }
+                    }
+                ]
+            }
+        }
+    }
+
+
+def test_event_theme_paths_resolver_does_not_query_per_theme_path(
+    django_assert_num_queries, project
+):
+    """The theme paths and all their translations are loaded in 2 queries.
+
+    Not 1 query for the theme paths plus 1 per theme path for its
+    translations, which is what happens when the event has no prefetch.
+    """
+    translations = {
+        "fi": {"name": "Nimi", "description": "Kuvaus"},
+        "sv": {"name": "Namn", "description": "Beskrivning"},
+        "en": {"name": "Name", "description": "Description"},
+    }
+    event = EventFactory(
+        project=project,
+        theme_paths=[
+            ThemePathFactory(slug=slug, translations=translations)
+            for slug in ["a", "b", "c"]
+        ],
+    )
+    event = Event.objects.get(pk=event.pk)
+
+    with django_assert_num_queries(2):
+        theme_paths = EventNode.resolve_theme_paths(event, None)
+        for theme_path in theme_paths:
+            list(theme_path.translations.all())
+
+
+def test_event_filter_by_theme_path(project_user_api_client, project):
+    rhythm = ThemePathFactory(slug="rhythm", name="Rytmi")
+    story = ThemePathFactory(slug="story", name="Tarina")
+    EventFactory(name="Rhythm", project=project, theme_paths=[rhythm])
+    EventFactory(name="Story", project=project, theme_paths=[story])
+    EventFactory(name="Both", project=project, theme_paths=[rhythm, story])
+
+    executed = project_user_api_client.execute(
+        EVENTS_THEME_PATHS_QUERY, variables={"themePath": "rhythm"}
+    )
+
+    assert executed == {
+        "data": {
+            "events": {
+                "edges": [
+                    {
+                        "node": {
+                            "name": "Rhythm",
+                            "themePaths": [{"slug": "rhythm", "name": "Rytmi"}],
+                        }
+                    },
+                    {
+                        "node": {
+                            "name": "Both",
+                            "themePaths": [
+                                {"slug": "rhythm", "name": "Rytmi"},
+                                {"slug": "story", "name": "Tarina"},
+                            ],
+                        }
+                    },
+                ]
+            }
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "language,expected_name", [("fi", "Rytmi"), ("sv", "Rytm"), ("en", "Rhythm")]
+)
+def test_event_theme_paths_are_in_active_language(
+    project_user_api_client, project, rhythm_theme_path, language, expected_name
+):
+    EventFactory(project=project, theme_paths=[rhythm_theme_path])
+    translation.activate(language)
+
+    executed = project_user_api_client.execute(EVENTS_THEME_PATHS_QUERY)
+
+    [edge] = executed["data"]["events"]["edges"]
+    assert edge["node"]["themePaths"] == [{"slug": "rhythm", "name": expected_name}]
+
+
+def test_event_theme_paths_fall_back_to_finnish_without_translation(
+    project_user_api_client, project
+):
+    dance = ThemePathFactory(slug="dance", name="Tanssi")
+    EventFactory(project=project, theme_paths=[dance])
+    translation.activate("en")
+
+    executed = project_user_api_client.execute(EVENTS_THEME_PATHS_QUERY)
+
+    [edge] = executed["data"]["events"]["edges"]
+    assert edge["node"]["themePaths"] == [{"slug": "dance", "name": "Tanssi"}]
+
+
+@pytest.mark.parametrize(
+    "accept_language,expected_name",
+    [
+        (None, "Rytmi"),
+        ("sv", "Rytm"),
+        ("en", "Rhythm"),
+        ("de,en;q=0.5", "Rhythm"),
+        ("de", "Rytmi"),
+    ],
+)
+def test_event_theme_paths_follow_accept_language_header(
+    client,
+    project_user_api_client,
+    project,
+    rhythm_theme_path,
+    accept_language,
+    expected_name,
+):
+    EventFactory(project=project, theme_paths=[rhythm_theme_path])
+    client.force_login(project_user_api_client.user)
+    headers = {"Accept-Language": accept_language} if accept_language else {}
+
+    response = client.post(
+        "/graphql",
+        {"query": EVENTS_THEME_PATHS_QUERY},
+        content_type="application/json",
+        headers=headers,
+    )
+
+    [edge] = response.json()["data"]["events"]["edges"]
+    assert edge["node"]["themePaths"] == [{"slug": "rhythm", "name": expected_name}]
 
 
 def test_event_filter_by_upcoming_events(
@@ -863,6 +1658,28 @@ def test_enrol_event_not_published(guardian_api_client, child_with_user_guardian
     assert_match_error_code(executed, EVENT_NOT_PUBLISHED_ERROR)
 
 
+def test_enrol_occurrence_registration_not_open(
+    guardian_api_client, child_with_user_guardian, future
+):
+    occurrence = OccurrenceFactory(
+        time=future,
+        event__published_at=now(),
+        event__registration_opens_at=future,
+        event__capacity_per_occurrence=10,
+    )
+
+    enrolment_variables = deepcopy(ENROL_OCCURRENCE_VARIABLES)
+    enrolment_variables["input"]["occurrenceId"] = get_global_id(occurrence)
+    enrolment_variables["input"]["childId"] = get_global_id(child_with_user_guardian)
+
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_MUTATION, variables=enrolment_variables
+    )
+
+    assert_match_error_code(executed, REGISTRATION_NOT_OPEN_ERROR)
+    assert not Enrolment.objects.exists()
+
+
 def test_already_enrolled_same_event(
     guardian_api_client, occurrence, child_with_user_guardian
 ):
@@ -937,23 +1754,32 @@ def test_enrol_limit_reached(
     snapshot,
     use_ticket_system_passwords,
 ):
-    occurrences = OccurrenceFactory.create_batch(
-        enrolled_amount + 1,
-        time=timezone.now(),
-        event__published_at=timezone.now(),
-        event__ticket_system=(
-            Event.TICKETMASTER if use_ticket_system_passwords else Event.INTERNAL
-        ),
-    )
-    for i in range(enrolled_amount):
-        # Previous enrolments have been with TicketSystemPasswords
-        if use_ticket_system_passwords:
-            TicketSystemPasswordFactory(
-                child=child_with_user_guardian, event=occurrences[i].event
-            )
-        else:
+    if use_ticket_system_passwords:
+        previous_events = TicketmasterEventFactory.create_batch(
+            enrolled_amount,
+            published_at=timezone.now(),
+            project=child_with_user_guardian.project,
+        )
+        for ev in previous_events:
+            TicketSystemPasswordFactory(child=child_with_user_guardian, event=ev)
+        occurrence = OccurrenceFactory(
+            time=timezone.now(),
+            event__published_at=timezone.now(),
+            event__project=child_with_user_guardian.project,
+            event__ticket_system=Event.INTERNAL,
+        )
+    else:
+        occurrences = OccurrenceFactory.create_batch(
+            enrolled_amount + 1,
+            time=timezone.now(),
+            event__published_at=timezone.now(),
+            event__project=child_with_user_guardian.project,
+            event__ticket_system=Event.INTERNAL,
+        )
+        for i in range(enrolled_amount):
             EnrolmentFactory(child=child_with_user_guardian, occurrence=occurrences[i])
-    occurrence = occurrences[-1]
+        occurrence = occurrences[-1]
+
     enrolment_variables = deepcopy(ENROL_OCCURRENCE_VARIABLES)
     enrolment_variables["input"]["occurrenceId"] = to_global_id(
         "OccurrenceNode", occurrence.id
@@ -1109,8 +1935,8 @@ def test_can_unenrol_outside_48_hours(
 def test_maximum_enrolment(
     guardian_api_client, occurrence, project, child_with_user_guardian
 ):
-    max_capactity = occurrence.event.capacity_per_occurrence
-    children = ChildWithGuardianFactory.create_batch(max_capactity, project=project)
+    max_capacity = occurrence.event.capacity_per_occurrence
+    children = ChildWithGuardianFactory.create_batch(max_capacity, project=project)
     for child in children:
         EnrolmentFactory(occurrence=occurrence, child=child)
 
@@ -1158,14 +1984,14 @@ def test_normal_translation_fields(snapshot, user_api_client, event):
         with switch_language(event, code):
             event.name = new_translation
             event.save()
-        activate(code)
+        translation.activate(code)
         executed = user_api_client.execute(EVENT_QUERY, variables=variables)
-        translation = [
+        translated_name = [
             trans
             for trans in executed["data"]["event"]["translations"]
             if trans["languageCode"] == code.upper()
         ][0]["name"]
-        assert executed["data"]["event"]["name"] == translation
+        assert executed["data"]["event"]["name"] == translated_name
 
 
 def test_occurrences_filter_by_date(user_api_client, snapshot, event, venue):
@@ -1324,21 +2150,73 @@ def test_occurrences_filter_by_event(user_api_client, snapshot, event, project):
     snapshot.assert_match(executed)
 
 
-def test_occurrences_filter_by_language(user_api_client, snapshot, event, venue):
-    occurrences = OccurrenceFactory.create_batch(2, venue=venue, event=event)
-    sv_occurrences = OccurrenceFactory.create_batch(
-        2, venue=venue, event=event, occurrence_language="sv"
+@pytest.mark.parametrize(
+    ("language_codes", "expected_count"),
+    [
+        pytest.param(["fin"], 3, id="one-language"),
+        pytest.param(["swe"], 2, id="another-language"),
+        pytest.param(["FIN"], 3, id="uppercase-code"),
+        pytest.param(["swe", "eng"], 3, id="any-of-languages"),
+        pytest.param(["fin", "eng"], 3, id="no-duplicates-when-several-match"),
+        pytest.param(["fin", "swe", "eng"], 5, id="all-languages"),
+        pytest.param(["xxx"], 0, id="unknown-code"),
+        pytest.param([], 5, id="empty-list-applies-no-filter"),
+    ],
+)
+def test_occurrences_filter_by_languages(
+    user_api_client, event, venue, language_codes, expected_count
+):
+    fin, swe, eng = (
+        Language.objects.get(alpha_3_code=code) for code in ("fin", "swe", "eng")
+    )
+    OccurrenceFactory.create_batch(2, venue=venue, event=event, languages=[fin])
+    OccurrenceFactory.create_batch(2, venue=venue, event=event, languages=[swe])
+    OccurrenceFactory(venue=venue, event=event, languages=[fin, eng])
+
+    executed = user_api_client.execute(
+        OCCURRENCES_FILTER_QUERY, variables={"languages": language_codes}
     )
 
-    variables = {"occurrenceLanguage": "FI"}
-    executed = user_api_client.execute(OCCURRENCES_FILTER_QUERY, variables=variables)
-    assert len(executed["data"]["occurrences"]["edges"]) == len(occurrences)
+    assert len(executed["data"]["occurrences"]["edges"]) == expected_count
 
-    variables = {"occurrenceLanguage": "SV"}
-    executed = user_api_client.execute(OCCURRENCES_FILTER_QUERY, variables=variables)
-    assert len(executed["data"]["occurrences"]["edges"]) == len(sv_occurrences)
 
-    snapshot.assert_match(executed)
+@pytest.mark.parametrize(
+    ("accessibility_slugs", "expected_count"),
+    [
+        pytest.param(["sensory_test"], 3, id="single-slug"),
+        pytest.param(["SENSORY_TEST"], 3, id="case-insensitive"),
+        pytest.param(["hearing_test"], 2, id="another-single-slug"),
+        pytest.param(
+            ["sensory_test", "vision_test"], 3, id="no-duplicates-when-several-match"
+        ),
+        pytest.param(
+            ["sensory_test", "hearing_test", "vision_test"], 5, id="all-accessibilities"
+        ),
+        pytest.param(["unknown_slug"], 0, id="unknown-slug"),
+        pytest.param([], 5, id="empty-list-applies-no-filter"),
+        pytest.param(["  "], 5, id="whitespace-only-applies-no-filter"),
+    ],
+)
+def test_occurrences_filter_by_accessibilities(
+    user_api_client, event, venue, accessibility_slugs, expected_count
+):
+    sensory = AccessibilityFactory(slug="sensory_test")
+    hearing = AccessibilityFactory(slug="hearing_test")
+    vision = AccessibilityFactory(slug="vision_test")
+    OccurrenceFactory.create_batch(
+        2, venue=venue, event=event, accessibilities=[sensory]
+    )
+    OccurrenceFactory.create_batch(
+        2, venue=venue, event=event, accessibilities=[hearing]
+    )
+    OccurrenceFactory(venue=venue, event=event, accessibilities=[sensory, vision])
+
+    executed = user_api_client.execute(
+        OCCURRENCES_FILTER_QUERY, variables={"accessibilities": accessibility_slugs}
+    )
+
+    assert executed.get("errors") is None
+    assert len(executed["data"]["occurrences"]["edges"]) == expected_count
 
 
 def test_occurrences_filter_by_project(
@@ -1366,19 +2244,22 @@ def test_occurrences_filter_by_project(
 def test_occurrence_available_capacity_and_enrolment_count(
     user_api_client, snapshot, occurrence, project
 ):
+    occurrence.event.capacity_per_occurrence = 48
+    occurrence.event.save(update_fields=["capacity_per_occurrence"])
     max_capacity = occurrence.event.capacity_per_occurrence
+    # Each enrolment reserves 2 physical seats (1 child + 1 adult).
     EnrolmentFactory.create_batch(3, occurrence=occurrence, child__project=project)
     variables = {"id": to_global_id("OccurrenceNode", occurrence.id)}
     executed = user_api_client.execute(OCCURRENCE_QUERY, variables=variables)
-    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 3
+    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 6
     assert executed["data"]["occurrence"]["enrolmentCount"] == 3
     e = EnrolmentFactory(occurrence=occurrence, child__project=project)
     executed = user_api_client.execute(OCCURRENCE_QUERY, variables=variables)
-    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 4
+    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 8
     assert executed["data"]["occurrence"]["enrolmentCount"] == 4
     e.delete()
     executed = user_api_client.execute(OCCURRENCE_QUERY, variables=variables)
-    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 3
+    assert executed["data"]["occurrence"]["remainingCapacity"] == max_capacity - 6
     assert executed["data"]["occurrence"]["enrolmentCount"] == 3
     snapshot.assert_match(executed)
 
@@ -1609,48 +2490,79 @@ def test_set_enrolment_attendance_another_project_child(
 
 
 @pytest.mark.parametrize(
-    "capacity_override, enrolment_count",
+    "capacity_override, enrolment_count, expected_capacity, expected_remaining_capacity",
     (
-        (5, 0),
-        (5, 4),
-        (5, 5),
-        (5, 6),
-        (None, 0),
-        (None, 9),
-        (None, 10),
-        (None, 11),
-        (0, 0),
+        (5, 0, 5, 5),
+        (5, 2, 5, 1),
+        (5, 3, 5, 0),
+        (None, 0, 10, 10),
+        (None, 4, 10, 2),
+        (None, 5, 10, 0),
+        (None, 6, 10, 0),
+        (0, 0, 0, 0),
     ),
 )
 def test_occurrence_capacity(
-    snapshot, guardian_api_client, project, capacity_override, enrolment_count
+    guardian_api_client,
+    project,
+    django_assert_num_queries,
+    capacity_override,
+    enrolment_count,
+    expected_capacity,
+    expected_remaining_capacity,
 ):
+    """
+    Test OccurrenceNode capacity and remainingCapacity across default event
+    capacity (10) and capacityOverride values. Each enrolment reserves 2
+    physical seats (1 child + 1 adult), and remainingCapacity is clamped at 0.
+    """
+    default_capacity = 10
     occurrence = OccurrenceFactory(
         event__project=project,
         venue__project=project,
         event__published_at=now(),
-        event__capacity_per_occurrence=10,
+        event__capacity_per_occurrence=default_capacity,
         capacity_override=capacity_override,
     )
     EnrolmentFactory.create_batch(
         enrolment_count, occurrence=occurrence, child__project=project
     )
 
-    executed = guardian_api_client.execute(
-        """
-            query OccurrenceCapacity($id: ID!) {
-              occurrence(id: $id){
-                capacity
-                capacityOverride
-                enrolmentCount
-                remainingCapacity
-              }
-            }
-        """,
-        variables={"id": get_global_id(occurrence)},
-    )
+    # Prime the user's cached `administered_projects` property so we measure the
+    # GraphQL occurrence query count deterministically across all 8 parametrized runs.
+    _ = guardian_api_client.user.administered_projects
 
-    snapshot.assert_match(executed)
+    # Constant 5 queries regardless of enrolment_count (0..6):
+    # 1. Fetch Occurrence with annotated reserved_seats and remaining_capacity
+    # 2. Prefetch venue translations
+    # 3. Prefetch accessibilities
+    # 4. Prefetch languages
+    # 5. Prefetch language translations
+    with django_assert_num_queries(5):
+        executed = guardian_api_client.execute(
+            """
+                query OccurrenceCapacity($id: ID!) {
+                  occurrence(id: $id){
+                    capacity
+                    capacityOverride
+                    enrolmentCount
+                    remainingCapacity
+                  }
+                }
+            """,
+            variables={"id": get_global_id(occurrence)},
+        )
+
+    assert executed == {
+        "data": {
+            "occurrence": {
+                "capacity": expected_capacity,
+                "capacityOverride": capacity_override,
+                "enrolmentCount": enrolment_count,
+                "remainingCapacity": expected_remaining_capacity,
+            }
+        }
+    }
 
 
 @pytest.mark.parametrize("published", (False, True))
@@ -1898,9 +2810,6 @@ def test_delete_event_group(snapshot, event_group_manager_api_client, event_grou
     assert EventGroup.objects.count() == 0
 
 
-PUBLISH_EVENT_GROUP_VARIABLES = {"input": {"id": ""}}
-
-
 def test_publish_event_group_no_publish_permission(project_user_api_client):
     event = EventFactory(event_group=EventGroupFactory())
     variables = deepcopy(PUBLISH_EVENT_GROUP_VARIABLES)
@@ -1964,16 +2873,102 @@ def test_publish_event_group(snapshot, publisher_api_client):
     assert_match_error_code(executed, EVENT_GROUP_ALREADY_PUBLISHED_ERROR)
 
 
+@pytest.fixture
+def unpublished_event_group(project):
+    """An unpublished event group with one event ready for publishing"""
+    event_group = EventGroupFactory(project=project)
+    EventFactory(project=project, event_group=event_group)
+    return event_group
+
+
+def test_publish_event_group_registration_opens_at_past_is_rejected(
+    publisher_api_client, unpublished_event_group
+):
+    registration_opens_at = now() - timedelta(microseconds=1)
+    variables = deepcopy(PUBLISH_EVENT_GROUP_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event_group)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_GROUP_MUTATION, variables=variables
+    )
+
+    unpublished_event_group.refresh_from_db()
+    event = unpublished_event_group.events.get()
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert not unpublished_event_group.is_published()
+    assert not event.is_published()
+    assert event.registration_opens_at is None
+
+
+def test_publish_event_group_registration_opens_at_now_is_accepted(
+    publisher_api_client, unpublished_event_group
+):
+    registration_opens_at = now()
+    variables = deepcopy(PUBLISH_EVENT_GROUP_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event_group)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_GROUP_MUTATION, variables=variables
+    )
+
+    unpublished_event_group.refresh_from_db()
+    event = unpublished_event_group.events.get()
+    assert "errors" not in executed
+    assert unpublished_event_group.is_published()
+    assert event.is_published()
+    assert event.registration_opens_at == registration_opens_at
+
+
+def test_publish_event_group_registration_opens_at_without_timezone_is_rejected(
+    publisher_api_client, unpublished_event_group
+):
+    registration_opens_at = (now() + timedelta(days=1)).replace(tzinfo=None)
+    variables = deepcopy(PUBLISH_EVENT_GROUP_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event_group)
+    variables["input"]["registrationOpensAt"] = registration_opens_at.isoformat()
+
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_GROUP_MUTATION, variables=variables
+    )
+
+    unpublished_event_group.refresh_from_db()
+    event = unpublished_event_group.events.get()
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert not unpublished_event_group.is_published()
+    assert not event.is_published()
+    assert event.registration_opens_at is None
+
+
+def test_publish_event_group_registration_opens_at_required(
+    publisher_api_client, unpublished_event_group
+):
+    variables = deepcopy(PUBLISH_EVENT_GROUP_VARIABLES)
+    variables["input"]["id"] = get_global_id(unpublished_event_group)
+    variables["input"].pop("registrationOpensAt")
+
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_GROUP_MUTATION, variables=variables
+    )
+
+    unpublished_event_group.refresh_from_db()
+    assert "registrationOpensAt" in executed["errors"][0]["message"]
+    assert not unpublished_event_group.is_published()
+    assert not unpublished_event_group.events.get().is_published()
+
+
 @pytest.mark.parametrize("event_ready", [True, False])
 def test_republish_event_group(snapshot, publisher_api_client, event_ready, past):
     """Event group can be republished if it contains unpublished events which
     are ready for publishing.
     """
     event_group = EventGroupFactory(published_at=past)
-    EventFactory(
+    published_event = EventFactory(
         event_group=event_group,
         ready_for_event_group_publishing=True,
         published_at=past,
+        registration_opens_at=past,
     )
     new_event = EventFactory(
         event_group=event_group,
@@ -1988,46 +2983,18 @@ def test_republish_event_group(snapshot, publisher_api_client, event_ready, past
     )
 
     new_event.refresh_from_db()
+    published_event.refresh_from_db()
 
+    assert published_event.published_at == past
+    assert published_event.registration_opens_at == past
     if event_ready:
         snapshot.assert_match(executed)
         assert new_event.published_at
+        assert new_event.registration_opens_at.isoformat() == REGISTRATION_OPENS_AT
     else:
         assert_match_error_code(executed, EVENT_GROUP_NOT_READY_FOR_PUBLISHING_ERROR)
         assert not new_event.published_at
-
-
-def test_event_group_events_filtering_by_available_for_child_id(
-    snapshot, guardian_api_client, user_api_client, event_group, past, future
-):
-    child_with_guardian = ChildWithGuardianFactory(
-        relationship__guardian=guardian_api_client.user.guardian
-    )
-    OccurrenceFactory(
-        time=past, event__published_at=past, event__event_group=event_group
-    )
-    OccurrenceFactory(
-        time=future,
-        event__published_at=past,
-        event__name="ME ME ME",
-        event__event_group=event_group,
-    )
-
-    variables = {
-        "id": get_global_id(event_group),
-        "availableForChild": get_global_id(child_with_guardian),
-    }
-
-    executed = guardian_api_client.execute(
-        EVENT_GROUP_EVENTS_FILTER_QUERY, variables=variables
-    )
-    snapshot.assert_match(executed)
-
-    # filtering by someone else's child should not do anything
-    executed = user_api_client.execute(
-        EVENT_GROUP_EVENTS_FILTER_QUERY, variables=variables
-    )
-    snapshot.assert_match(executed)
+        assert new_event.registration_opens_at is None
 
 
 def test_add_single_event_when_single_events_disallowed(
@@ -2054,6 +3021,45 @@ def test_occurrence_ticket_system(snapshot, guardian_api_client):
     )
 
     snapshot.assert_match(executed)
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+@pytest.mark.parametrize("is_project_admin", [True, False])
+def test_ticket_system_urls_before_registration_opens(
+    guardian_api_client,
+    project_user_api_client,
+    project,
+    future,
+    registration_open,
+    is_project_admin,
+):
+    """External ticket system URLs are hidden before the event's registration
+    opens, except from the project admins.
+    """
+    client = project_user_api_client if is_project_admin else guardian_api_client
+    occurrence = OccurrenceFactory(
+        ticket_system_url="https://example.com/occurrence",
+        event=TicketmasterEventFactory(
+            project=project,
+            ticket_system_url="https://example.com/event",
+            registration_opens_at=now() if registration_open else future,
+        ),
+    )
+    is_visible = registration_open or is_project_admin
+
+    event_executed = client.execute(
+        EVENT_TICKET_SYSTEM_URL_QUERY, variables={"id": get_global_id(occurrence.event)}
+    )
+    occurrence_executed = client.execute(
+        OCCURRENCE_TICKET_SYSTEM_QUERY, variables={"id": get_global_id(occurrence)}
+    )
+
+    assert event_executed["data"]["event"]["ticketSystem"]["url"] == (
+        "https://example.com/event" if is_visible else None
+    )
+    assert occurrence_executed["data"]["occurrence"]["ticketSystem"]["url"] == (
+        "https://example.com/occurrence" if is_visible else None
+    )
 
 
 def test_event_ticket_system_password_own_child_password_exists(
@@ -2453,6 +3459,21 @@ def test_assign_ticket_system_password_not_published_event(guardian_api_client):
     assert_match_error_code(executed, OBJECT_DOES_NOT_EXIST_ERROR)
 
 
+def test_assign_ticket_system_password_registration_not_open(
+    guardian_api_client, future
+):
+    event = TicketmasterEventFactory(registration_opens_at=future)
+    child = ChildWithGuardianFactory(
+        relationship__guardian=guardian_api_client.user.guardian
+    )
+    TicketSystemPasswordFactory(event=event, child=None)
+
+    executed = _assign_ticket_system_password(guardian_api_client, event, child)
+
+    assert_match_error_code(executed, REGISTRATION_NOT_OPEN_ERROR)
+    assert not child.ticket_system_passwords.exists()
+
+
 def _create_data_for_ticket_system_password_only_externals_enrolment_limit_tests(
     client, enrolment_limit, existing_enrolment_count
 ) -> tuple[Event, Child, TicketSystemPassword]:
@@ -2637,9 +3658,21 @@ def test_assign_ticket_system_password_not_own_child(guardian_api_client):
     assert not another_child.ticket_system_passwords.filter(event=event).exists()
 
 
+TICKET_VERIFICATION_OCCURRENCE_CAPACITY = 24
+
+
 # NOTE: api_client is for anonymous users
 def test_verify_valid_ticket(api_client, snapshot):
-    upcoming_occurrence = OccurrenceFactory(time=timezone.now())
+    # Explicitly set event capacity_per_occurrence to
+    # TICKET_VERIFICATION_OCCURRENCE_CAPACITY (24).
+    # 1 standard enrolment reserves 2 seats (1 child + 1 adult) and has not yet
+    # arrived (attended=None), so:
+    # - reservedSeats = 2, pendingArrivalSeats = 2, handledEnrolmentCount = 0
+    # - attendedSeats = 0, remainingEmptySeats = 24 (all 24 room seats are empty)
+    upcoming_occurrence = OccurrenceFactory(
+        time=timezone.now(),
+        event__capacity_per_occurrence=TICKET_VERIFICATION_OCCURRENCE_CAPACITY,
+    )
     valid_enrolment = EnrolmentFactory(occurrence=upcoming_occurrence)
     executed = api_client.execute(
         VERIFY_TICKET_QUERY, variables={"referenceId": valid_enrolment.reference_id}
@@ -2655,17 +3688,30 @@ def test_verify_valid_ticket(api_client, snapshot):
     assert (
         executed["data"]["verifyTicket"]["venueName"] == upcoming_occurrence.venue.name
     )
+    assert (
+        executed["data"]["verifyTicket"]["occurrenceArrivalStatus"]["capacity"]
+        == TICKET_VERIFICATION_OCCURRENCE_CAPACITY
+    )
     snapshot.assert_match(executed)
 
 
 # NOTE: api_client is for anonymous users
 def test_verify_invalid_ticket(api_client, snapshot):
-    past_occurrence = OccurrenceFactory(time=timezone.now() - timedelta(days=1))
+    # Same seat accounting as test_verify_valid_ticket
+    # (capacity=TICKET_VERIFICATION_OCCURRENCE_CAPACITY=24 via capacity_override,
+    # 1 unhandled 2-seat enrolment -> reservedSeats=2, pendingArrivalSeats=2,
+    # attendedSeats=0, remainingEmptySeats=24),
+    # but validity=False because the occurrence is in the past.
+    past_occurrence = OccurrenceFactory(
+        time=timezone.now() - timedelta(days=1),
+        capacity_override=TICKET_VERIFICATION_OCCURRENCE_CAPACITY,
+    )
     invalid_enrolment = EnrolmentFactory(occurrence=past_occurrence)
     executed = api_client.execute(
         VERIFY_TICKET_QUERY, variables={"referenceId": invalid_enrolment.reference_id}
     )
     assert executed["data"]["verifyTicket"]["validity"] is False
+    assert executed["data"]["verifyTicket"]["occurrenceArrivalStatus"] is None
     snapshot.assert_match(executed)
 
 
@@ -2689,7 +3735,19 @@ def test_erroneous_ticket_verification(api_client, snapshot):
 # how many person have arrived and how many are still left to come.
 def test_update_valid_ticket_attended(init_value, updated_value, api_client, snapshot):
     """The ticket can be marked as attended and unattended."""
-    upcoming_occurrence = OccurrenceFactory(time=timezone.now())
+    # Explicitly set event capacity_per_occurrence to
+    # TICKET_VERIFICATION_OCCURRENCE_CAPACITY (24).
+    # The single enrolment reserves 2 seats (1 child + 1 adult).
+    # After updateTicketAttended runs, the ticket is handled (handledEnrolmentCount=1,
+    # pendingArrivalSeats=0):
+    # - When updated_value=True (1 child + 1 adult arrived): attendedSeats=2,
+    #   remainingEmptySeats=22 (24 - 2).
+    # - When updated_value=False (0 arrived): attendedSeats=0,
+    #   remainingEmptySeats=24 (24 - 0).
+    upcoming_occurrence = OccurrenceFactory(
+        time=timezone.now(),
+        event__capacity_per_occurrence=TICKET_VERIFICATION_OCCURRENCE_CAPACITY,
+    )
     valid_enrolment = EnrolmentFactory(
         occurrence=upcoming_occurrence, attended=init_value
     )
@@ -2703,7 +3761,8 @@ def test_update_valid_ticket_attended(init_value, updated_value, api_client, sna
         variables={
             "input": {
                 "referenceId": valid_enrolment.reference_id,
-                "attended": updated_value,
+                "arrivedChildrenCount": 1 if updated_value else 0,
+                "arrivedGuardiansCount": 1 if updated_value else 0,
             }
         },
     )
@@ -2793,3 +3852,950 @@ def test_get_enrolment_reference_id_from_public_api(
     )
     assert executed["data"]["child"] is None
     assert_permission_denied(executed)
+
+
+def test_add_event_project_mismatch(
+    project_user_api_client, project, another_project, event_group
+):
+    """
+    Test that GraphQL mutation-level validation prevents adding an event
+    to an event group that belongs to a different project.
+    """
+
+    # We assign another_project to the event group to ensure it's different
+    assign_perm(
+        ProjectPermission.ADMIN.value, project_user_api_client.user, another_project
+    )
+    assign_perm(
+        ProjectPermission.MANAGE_EVENT_GROUPS.value,
+        project_user_api_client.user,
+        another_project,
+    )
+
+    event_group.project = another_project
+    event_group.save()
+
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = to_global_id("ProjectNode", project.id)
+    variables["input"]["eventGroupId"] = to_global_id("EventGroupNode", event_group.id)
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "Event group does not belong to the project." in str(executed)
+
+
+def test_update_event_group_project_mismatch(
+    project_user_api_client, project, another_project, event_group, event
+):
+    """
+    Test that updating an EventGroup to a different project fails
+    if it has existing events in the old project, causing a mismatch.
+    """
+
+    # event_group and event belong to project
+    event_group.project = project
+    event_group.save()
+    event.project = project
+    event.event_group = event_group
+    event.save()
+
+    # Assign correct permissions so we get past the permission check
+    user = project_user_api_client.user
+    assign_perm(ProjectPermission.ADMIN.value, user, another_project)
+    assign_perm(ProjectPermission.MANAGE_EVENT_GROUPS.value, user, another_project)
+    assign_perm(ProjectPermission.MANAGE_EVENT_GROUPS.value, user, project)
+
+    variables = {
+        "input": {
+            "id": to_global_id("EventGroupNode", event_group.id),
+            "projectId": to_global_id("ProjectNode", another_project.id),
+        }
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_GROUP_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "The event group and its events must belong to the same project." in str(
+        executed
+    )
+
+
+def test_update_event_project_mismatch(
+    project_user_api_client, project, another_project, event_group, event
+):
+    """
+    Test that updating an Event with an event group from a different project fails
+    and returns a DATA_VALIDATION_ERROR.
+    """
+    event.project = project
+    event.save()
+
+    event_group.project = another_project
+    event_group.save()
+
+    user = project_user_api_client.user
+    assign_perm(ProjectPermission.ADMIN.value, user, another_project)
+    assign_perm(ProjectPermission.MANAGE_EVENT_GROUPS.value, user, another_project)
+    assign_perm(ProjectPermission.MANAGE_EVENT_GROUPS.value, user, project)
+
+    variables = {
+        "input": {
+            "id": to_global_id("EventNode", event.id),
+            "eventGroupId": to_global_id("EventGroupNode", event_group.id),
+        }
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+
+
+def test_add_event_model_validation_error_reraised_as_data_validation_error(
+    project_user_api_client, project, monkeypatch
+):
+    """
+    Test that a ValidationError raised during event creation (e.g. during model save)
+    is caught and re-raised as a DataValidationError in GraphQL.
+    """
+    monkeypatch.setattr(
+        Event.objects,
+        "create_translatable_object",
+        MagicMock(side_effect=ValidationError("Model save validation error")),
+    )
+
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = to_global_id("ProjectNode", project.id)
+
+    executed = project_user_api_client.execute(ADD_EVENT_MUTATION, variables=variables)
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "Model save validation error" in str(executed)
+
+
+ENROL_OCCURRENCE_WITH_SEATS_MUTATION = """
+mutation EnrolOccurrenceWithSeats($input: EnrolOccurrenceMutationInput!) {
+  enrolOccurrence(input: $input) {
+    enrolment {
+      extraChildrenCount
+      extraGuardiansCount
+      totalSeats
+      occurrence {
+        id
+        seatCount
+        remainingCapacity
+      }
+    }
+  }
+}
+"""
+
+
+def test_enrol_occurrence_standard_event_default_seats(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.CHILD_AND_GUARDIAN,
+        capacity_per_occurrence=10,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+            }
+        },
+    )
+
+    assert "errors" not in executed
+    enrolment_data = executed["data"]["enrolOccurrence"]["enrolment"]
+    assert enrolment_data["extraChildrenCount"] == 0
+    assert enrolment_data["extraGuardiansCount"] == 0
+    assert enrolment_data["totalSeats"] == 2
+    assert enrolment_data["occurrence"]["seatCount"] == 2
+    assert enrolment_data["occurrence"]["remainingCapacity"] == 8
+
+
+def test_enrol_occurrence_family_event_with_extra_participants(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.FAMILY,
+        capacity_per_occurrence=10,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraChildrenCount": 2,
+                "extraGuardiansCount": 1,
+            }
+        },
+    )
+
+    assert "errors" not in executed
+    enrolment_data = executed["data"]["enrolOccurrence"]["enrolment"]
+    assert enrolment_data["extraChildrenCount"] == 2
+    assert enrolment_data["extraGuardiansCount"] == 1
+    assert enrolment_data["totalSeats"] == 5
+    assert enrolment_data["occurrence"]["seatCount"] == 5
+    assert enrolment_data["occurrence"]["remainingCapacity"] == 5
+
+
+def test_enrol_occurrence_extra_participants_not_allowed_for_standard_event(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.CHILD_AND_GUARDIAN,
+        capacity_per_occurrence=10,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraChildrenCount": 1,
+            }
+        },
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "Extra children count exceeds limit (0)" in str(executed)
+
+
+def test_enrol_occurrence_extra_participants_exceeds_max_limits(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.FAMILY,
+        capacity_per_occurrence=20,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    # Exceeding extra children max (3)
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraChildrenCount": 4,
+            }
+        },
+    )
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+
+    # Exceeding extra guardians max (1)
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraGuardiansCount": 2,
+            }
+        },
+    )
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+
+
+def test_enrol_occurrence_exceeds_remaining_capacity(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.FAMILY,
+        capacity_per_occurrence=4,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    # First child enrols standard (2 seats), remaining = 2
+    EnrolmentFactory(
+        occurrence=occurrence,
+        extra_children_count=0,
+        extra_guardians_count=0,
+    )
+
+    # Second child tries to enrol with 1 extra child (requested 3 seats > 2 remaining)
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraChildrenCount": 1,
+                "extraGuardiansCount": 0,
+            }
+        },
+    )
+    assert_match_error_code(executed, OCCURRENCE_IS_FULL_ERROR)
+
+
+def test_unenrol_occurrence_restores_capacity(
+    guardian_api_client, child_with_user_guardian
+):
+    event = EventFactory(
+        published_at=now(),
+        participants_per_invite=Event.FAMILY,
+        capacity_per_occurrence=10,
+        project=child_with_user_guardian.project,
+    )
+    occurrence = OccurrenceFactory(
+        event=event,
+        time=now() + timedelta(days=14),
+    )
+
+    # Enrol with 5 seats
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_WITH_SEATS_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+                "extraChildrenCount": 2,
+                "extraGuardiansCount": 1,
+            }
+        },
+    )
+    assert "errors" not in executed
+    assert (
+        executed["data"]["enrolOccurrence"]["enrolment"]["occurrence"]["seatCount"] == 5
+    )
+    assert (
+        executed["data"]["enrolOccurrence"]["enrolment"]["occurrence"][
+            "remainingCapacity"
+        ]
+        == 5
+    )
+
+    # Unenrol
+    unenrol_executed = guardian_api_client.execute(
+        UNENROL_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+            }
+        },
+    )
+    assert "errors" not in unenrol_executed
+
+    # Verify occurrence seats restored
+    occurrence.refresh_from_db()
+    annotated = Occurrence.objects.with_reserved_seats().get(pk=occurrence.pk)
+    assert annotated.reserved_seats == 0
+    assert annotated.get_remaining_capacity() == 10
+
+
+def test_add_external_event_without_end_time_rejected(project_user_api_client, project):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["ticketSystem"] = {
+        "type": "TICKETMASTER",
+        "url": "https://example.com",
+    }
+    variables["input"].pop("capacityPerOccurrence", None)
+    executed = project_user_api_client.execute(
+        ADD_TICKETMASTER_EVENT_MUTATION, variables=variables
+    )
+    assert executed.get("errors") is not None
+    assert "ticket_system_end_time" in str(executed["errors"])
+
+
+def test_add_occurrence_to_external_event_rejected(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory()
+    project_user_api_client.user.administered_projects = [event.project]
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(VenueFactory(project=event.project))
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+    assert executed.get("errors") is not None
+    assert "Cannot add occurrences to an external ticket system event" in str(
+        executed["errors"]
+    )
+
+
+def test_add_occurrence_clean_validation_error_converted_to_data_validation_error(
+    project_user_api_client, event
+):
+    project_user_api_client.user.is_staff = True
+    project_user_api_client.user.is_superuser = True
+    system_venue = SystemVenueFactory()
+
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
+    variables["input"]["eventId"] = get_global_id(event)
+    variables["input"]["venueId"] = get_global_id(system_venue)
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "Internal events cannot use the system venue" in str(executed["errors"])
+
+
+def test_add_occurrence_non_existent_event_rejected(project_user_api_client, venue):
+    variables = deepcopy(ADD_OCCURRENCE_VARIABLES)
+    variables["input"]["languageIds"] = get_language_ids("fin")
+    variables["input"]["eventId"] = to_global_id("EventNode", 999999)
+    variables["input"]["venueId"] = get_global_id(venue)
+    executed = project_user_api_client.execute(
+        ADD_OCCURRENCE_MUTATION, variables=variables
+    )
+    assert_match_error_code(executed, OBJECT_DOES_NOT_EXIST_ERROR)
+
+
+def test_update_occurrence_external_event_venue_change_rejected(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory()
+    project_user_api_client.user.administered_projects = [event.project]
+    occurrence = event.occurrences.first()
+    other_venue = VenueFactory(project=event.project)
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "id": get_global_id(occurrence),
+                "venueId": get_global_id(other_venue),
+            }
+        },
+    )
+    assert executed.get("errors") is not None
+    assert (
+        "Cannot change the venue of an external ticket system event occurrence"
+        in str(executed["errors"])
+    )
+
+
+def test_update_occurrence_internal_event_system_venue_rejected(
+    project_user_api_client, occurrence
+):
+    system_venue = SystemVenueFactory()
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "id": get_global_id(occurrence),
+                "venueId": get_global_id(system_venue),
+            }
+        },
+    )
+    assert executed.get("errors") is not None
+    assert "Internal events cannot use the system venue" in str(executed["errors"])
+
+
+def test_update_occurrence_external_event_capacity_override_rejected(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory()
+    project_user_api_client.user.administered_projects = [event.project]
+    occurrence = event.occurrences.first()
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "id": get_global_id(occurrence),
+                "capacityOverride": 50,
+            }
+        },
+    )
+    assert executed.get("errors") is not None
+    assert (
+        "Cannot set capacity override on an external ticket system event occurrence"
+        in str(executed["errors"])
+    )
+
+
+def test_delete_occurrence_external_event_rejected(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory()
+    project_user_api_client.user.administered_projects = [event.project]
+    occurrence = event.occurrences.first()
+
+    executed = project_user_api_client.execute(
+        DELETE_OCCURRENCE_MUTATION,
+        variables={"input": {"id": get_global_id(occurrence)}},
+    )
+    assert executed.get("errors") is not None
+    assert "Cannot delete the occurrence of an external ticket system event" in str(
+        executed["errors"]
+    )
+
+
+def test_enrol_occurrence_external_event_rejected(
+    guardian_api_client, child_with_user_guardian
+):
+    event = TicketmasterEventFactory(project=child_with_user_guardian.project)
+    system_venue = SystemVenueFactory()
+    occurrence = OccurrenceFactory(event=event, venue=system_venue)
+
+    executed = guardian_api_client.execute(
+        ENROL_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "occurrenceId": get_global_id(occurrence),
+                "childId": get_global_id(child_with_user_guardian),
+            }
+        },
+    )
+    assert executed.get("errors") is not None
+    assert "Direct enrolment is not supported for external ticket system events" in str(
+        executed["errors"]
+    )
+
+
+def test_add_external_event_mutation_creates_single_occurrence(
+    project_user_api_client, project
+):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["ticketSystem"] = {
+        "type": "TICKETMASTER",
+        "url": "https://example.com/tickets",
+        "endTime": "2025-10-10T12:00:00Z",
+    }
+    variables["input"].pop("capacityPerOccurrence", None)
+    executed = project_user_api_client.execute(
+        ADD_TICKETMASTER_EVENT_MUTATION, variables=variables
+    )
+    assert "errors" not in executed
+    event = Event.objects.get(ticket_system_url="https://example.com/tickets")
+    assert event.occurrences.count() == 1
+    occ = event.occurrences.first()
+    assert occ.venue.is_system is True
+    assert occ.time.isoformat().startswith("2025-10-10T12:00:00")
+    assert occ.ticket_system_url == "https://example.com/tickets"
+
+
+def test_update_external_event_mutation_syncs_to_occurrence(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory(
+        ticket_system_url="https://example.com/old",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+    occ = event.occurrences.first()
+
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(event)
+    variables["input"]["ticketSystem"] = {
+        "url": "https://example.com/new",
+        "endTime": "2025-05-05T15:00:00Z",
+    }
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+    assert "errors" not in executed
+    occ.refresh_from_db()
+    assert occ.time.isoformat().startswith("2025-05-05T15:00:00")
+    assert occ.ticket_system_url == "https://example.com/new"
+
+
+def test_update_occurrence_mutation_syncs_back_to_event(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory(
+        ticket_system_url="https://example.com/old",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+    occ = event.occurrences.first()
+
+    executed = project_user_api_client.execute(
+        UPDATE_OCCURRENCE_MUTATION,
+        variables={
+            "input": {
+                "id": get_global_id(occ),
+                "time": "2025-06-06T18:00:00Z",
+                "ticketSystem": {"url": "https://example.com/from-occ"},
+            }
+        },
+    )
+    assert "errors" not in executed
+    event.refresh_from_db()
+    assert event.ticket_system_end_time.isoformat().startswith("2025-06-06T18:00:00")
+    assert event.ticket_system_url == "https://example.com/from-occ"
+
+
+def test_add_external_event_rejects_protocol_less_url(project_user_api_client, project):
+    variables = deepcopy(ADD_EVENT_VARIABLES)
+    variables["input"]["projectId"] = get_global_id(project)
+    variables["input"]["ticketSystem"] = {
+        "type": "TICKETMASTER",
+        "url": "www.google.com",
+        "endTime": "2025-10-10T12:00:00Z",
+    }
+    variables["input"].pop("capacityPerOccurrence", None)
+    initial_count = Event.objects.count()
+
+    executed = project_user_api_client.execute(
+        ADD_TICKETMASTER_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    assert Event.objects.count() == initial_count
+
+
+def test_update_external_event_rejects_protocol_less_url(project_user_api_client):
+    event = TicketmasterEventFactory(
+        ticket_system_url="https://example.com/old",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(event)
+    variables["input"]["ticketSystem"] = {
+        "url": "www.google.com",
+        "endTime": "2025-05-05T15:00:00Z",
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    event.refresh_from_db()
+    assert event.ticket_system_url == "https://example.com/old"
+
+
+def test_update_external_event_fixes_legacy_protocol_less_url(
+    project_user_api_client,
+):
+    event = TicketmasterEventFactory(
+        ticket_system_url="www.google.com",
+        ticket_system_end_time="2025-01-01T10:00:00Z",
+    )
+    project_user_api_client.user.administered_projects = [event.project]
+    occ = event.occurrences.first()
+
+    variables = deepcopy(UPDATE_EVENT_VARIABLES)
+    variables["input"]["id"] = get_global_id(event)
+    variables["input"]["ticketSystem"] = {
+        "url": "https://www.google.com",
+        "endTime": "2025-05-05T15:00:00Z",
+    }
+
+    executed = project_user_api_client.execute(
+        UPDATE_EVENT_MUTATION, variables=variables
+    )
+
+    assert "errors" not in executed
+    event.refresh_from_db()
+    occ.refresh_from_db()
+    assert event.ticket_system_url == "https://www.google.com"
+    assert occ.ticket_system_url == "https://www.google.com"
+
+
+def test_publish_external_event_with_invalid_occurrence_url_returns_validation_error(
+    publisher_api_client,
+):
+    occurrence = OccurrenceFactory(
+        ticket_system_url="www.google.com",
+        event__ticket_system=Event.TICKETMASTER,
+    )
+
+    event_variables = deepcopy(PUBLISH_EVENT_VARIABLES)
+    event_variables["input"]["id"] = get_global_id(occurrence.event)
+    executed = publisher_api_client.execute(
+        PUBLISH_EVENT_MUTATION, variables=event_variables
+    )
+
+    assert_match_error_code(executed, DATA_VALIDATION_ERROR)
+    assert "https://" in str(executed["errors"])
+    occurrence.event.refresh_from_db()
+    assert not occurrence.event.is_published()
+
+
+def test_event_group_invitation_message_with_notification_template(
+    guardian_api_client, child_with_user_guardian, future
+):
+    NotificationFileImporter().create_missing_notifications()
+
+    event_group = EventGroupFactory(
+        project=child_with_user_guardian.project,
+        published_at=now(),
+        description="Kevään 2026 kummitapahtumat ovat täällä!",
+    )
+    event = EventFactory(
+        project=child_with_user_guardian.project,
+        event_group=event_group,
+        published_at=now(),
+    )
+    OccurrenceFactory(event=event, time=future)
+
+    # Default (TEXT) format via eventGroup query
+    executed = guardian_api_client.execute(
+        EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+        variables={"id": get_global_id(event_group)},
+    )
+    assert "errors" not in executed
+    invitation_message = executed["data"]["eventGroup"]["invitationMessage"]
+    assert invitation_message is not None
+    assert all(
+        expected in invitation_message
+        for expected in (
+            "Hei Kulttuurin kummilapsi!",
+            "Kevään 2026 kummitapahtumat ovat täällä!",
+        )
+    )
+    assert all(
+        excluded not in invitation_message
+        for excluded in (
+            "Peruuta viestien tilaus",
+            "Ilmoittaudu ja lue lisää osoitteessa:",
+            "kummilapset.hel.fi",
+            "kulttuurin.kummilapset@hel.fi",
+            "<h1>",
+            "<p>",
+            "<a ",
+        )
+    )
+
+    # Explicit HTML format
+    executed_html = guardian_api_client.execute(
+        EVENT_GROUP_INVITATION_MESSAGE_WITH_FORMAT_QUERY,
+        variables={"id": get_global_id(event_group), "format": "HTML"},
+    )
+    assert "errors" not in executed_html
+    html_message = executed_html["data"]["eventGroup"]["invitationMessage"]
+    dummy_event_group_url = dummy_context.get(NotificationType.EVENT_GROUP_PUBLISHED)[
+        "event_group_url"
+    ]
+    assert "<h1>Hei Kulttuurin kummilapsi!</h1>" in html_message
+    assert "Kevään 2026 kummitapahtumat ovat täällä!" in html_message
+    assert all(
+        excluded not in html_message
+        for excluded in (
+            "Peruuta viestien tilaus",
+            "Ilmoittaudu ja lue lisää osoitteessa:",
+            dummy_event_group_url,
+            "<a ",
+            "<address>",
+            "kummilapset.hel.fi",
+            "kulttuurin.kummilapset@hel.fi",
+        )
+    )
+
+    # Via child.upcomingEventsAndEventGroups union
+    executed_child = guardian_api_client.execute(
+        CHILD_UPCOMING_EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+        variables={"id": get_global_id(child_with_user_guardian)},
+    )
+    assert "errors" not in executed_child
+    edges = executed_child["data"]["child"]["upcomingEventsAndEventGroups"]["edges"]
+    assert len(edges) == 1
+    assert edges[0]["node"]["invitationMessage"] == invitation_message
+
+
+@pytest.mark.parametrize(
+    "accept_language,expected_greeting,expected_description,excluded_unsubscribe",
+    [
+        (
+            "fi",
+            "Hei Kulttuurin kummilapsi!",
+            "Suomenkielinen kutsukuvaus",
+            "Peruuta viestien tilaus",
+        ),
+        (
+            "sv",
+            "Bästa Kulturens fadderbarn!",
+            "Svenskspråkig inbjudningsbeskrivning",
+            "Avsluta prenumerationen",
+        ),
+        (
+            "en",
+            "Greetings Culture Kid!",
+            "English invitation description",
+            "Unsubscribe",
+        ),
+    ],
+)
+def test_event_group_invitation_message_follows_accept_language_header(
+    client,
+    guardian_api_client,
+    project,
+    accept_language,
+    expected_greeting,
+    expected_description,
+    excluded_unsubscribe,
+):
+    NotificationFileImporter().create_missing_notifications()
+
+    event_group = EventGroupFactory(project=project, published_at=now())
+    for lang_code, desc in (
+        ("fi", "Suomenkielinen kutsukuvaus"),
+        ("sv", "Svenskspråkig inbjudningsbeskrivning"),
+        ("en", "English invitation description"),
+    ):
+        with switch_language(event_group, lang_code):
+            event_group.description = desc
+            event_group.save()
+
+    client.force_login(guardian_api_client.user)
+    response = client.post(
+        "/graphql",
+        {
+            "query": EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+            "variables": {"id": get_global_id(event_group)},
+        },
+        content_type="application/json",
+        headers={"Accept-Language": accept_language},
+    )
+
+    data = response.json()
+    assert "errors" not in data
+    invitation_message = data["data"]["eventGroup"]["invitationMessage"]
+    assert expected_greeting in invitation_message
+    assert expected_description in invitation_message
+    assert excluded_unsubscribe not in invitation_message
+    assert "kummilapset.hel.fi" not in invitation_message
+    assert "kulttuurin.kummilapset@hel.fi" not in invitation_message
+    assert "<p>" not in invitation_message
+
+
+def test_event_group_invitation_message_fallback_without_notification_template(
+    guardian_api_client, project
+):
+    event_group_with_desc = EventGroupFactory(
+        project=project,
+        published_at=now(),
+        description="Fallback description text",
+    )
+    executed = guardian_api_client.execute(
+        EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+        variables={"id": get_global_id(event_group_with_desc)},
+    )
+    assert "errors" not in executed
+    assert (
+        executed["data"]["eventGroup"]["invitationMessage"]
+        == "Fallback description text"
+    )
+
+    event_group_empty = EventGroupFactory(
+        project=project,
+        published_at=now(),
+        description="",
+    )
+    executed_empty = guardian_api_client.execute(
+        EVENT_GROUP_INVITATION_MESSAGE_QUERY,
+        variables={"id": get_global_id(event_group_empty)},
+    )
+    assert "errors" not in executed_empty
+    assert executed_empty["data"]["eventGroup"]["invitationMessage"] is None
+
+
+def test_event_group_invitation_message_omits_dummy_event_group_url(
+    guardian_api_client, project
+):
+    NotificationTemplate.objects.language("fi").create(
+        type=NotificationType.EVENT_GROUP_PUBLISHED,
+        subject="Subject",
+        body_html='<p><a href="{{ event_group_url }}">Sign up</a></p>',
+        body_text="{{ event_group_url }}",
+    )
+    event_group = EventGroupFactory(
+        project=project,
+        published_at=now(),
+        description="Fallback description",
+    )
+    executed = guardian_api_client.execute(
+        EVENT_GROUP_INVITATION_MESSAGE_WITH_FORMAT_QUERY,
+        variables={"id": get_global_id(event_group), "format": "HTML"},
+    )
+    assert "errors" not in executed
+    assert executed["data"]["eventGroup"]["invitationMessage"] == "Fallback description"
+
+
+@pytest.mark.parametrize(
+    "notification_type",
+    [NotificationType.EVENT_GROUP_PUBLISHED, NotificationType.EVENT_PUBLISHED],
+)
+@pytest.mark.parametrize(
+    "language_code,expected_unsubscribe",
+    [
+        ("fi", "Peruuta viestien tilaus"),
+        ("sv", "Avsluta prenumerationen"),
+        ("en", "Unsubscribe"),
+    ],
+)
+def test_published_templates_respect_is_sending_email_flag(
+    notification_type, language_code, expected_unsubscribe
+):
+    NotificationFileImporter().create_missing_notifications()
+    template = NotificationTemplate.objects.get(type=notification_type)
+    base_context = dummy_context.get(notification_type)
+
+    # When sending email (is_sending_email=True), footer address & unsubscribe are included
+    rendered_email = render_notification_template(
+        template,
+        context={**base_context, "is_sending_email": True},
+        language_code=language_code,
+    )
+    assert "<address>" in rendered_email.body_html
+    assert "kummilapset.hel.fi" in rendered_email.body_html
+    assert "kulttuurin.kummilapset@hel.fi" in rendered_email.body_text
+    assert expected_unsubscribe in rendered_email.body_html
+    assert expected_unsubscribe in rendered_email.body_text
+
+    # When not sending email (is_sending_email=False), footer address & unsubscribe are omitted
+    rendered_ui = render_notification_template(
+        template,
+        context={**base_context, "is_sending_email": False},
+        language_code=language_code,
+    )
+    assert "<address>" not in rendered_ui.body_html
+    assert "kummilapset.hel.fi" not in rendered_ui.body_html
+    assert "kummilapset.hel.fi" not in rendered_ui.body_text
+    assert "kulttuurin.kummilapset@hel.fi" not in rendered_ui.body_text
+    assert expected_unsubscribe not in rendered_ui.body_html
+    assert expected_unsubscribe not in rendered_ui.body_text

@@ -9,6 +9,7 @@ from rest_framework import serializers
 
 from children.models import Child
 from events.models import Event, EventGroup, Occurrence
+from languages.consts import OTHER_LANGUAGE_ALPHA_3_CODE
 from projects.models import Project
 from reports.consts import (
     CONTACT_LANGUAGE_PRIORITIES,
@@ -63,8 +64,8 @@ class ChildSerializer(serializers.ModelSerializer):
     birthyear = serializers.SerializerMethodField()
     contact_language = serializers.SerializerMethodField()
     languages_spoken_at_home = serializers.SerializerMethodField(
-        help_text="Array of ISO 639-3 (language) or ISO 639-5 (language family) "
-        "alpha-3 codes. Value `__OTHER__` means any other language."  # noqa
+        help_text="Array of ISO 639-3 alpha-3 codes. "
+        "Value `__OTHER__` means any other language."
     )
     is_obsolete = serializers.SerializerMethodField(
         help_text="Are all the child's guardian user instances marked as obsolete?"
@@ -119,7 +120,11 @@ class ChildSerializer(serializers.ModelSerializer):
     )
     def get_languages_spoken_at_home(self, obj: Child) -> List[Optional[str]]:
         return [
-            lang.alpha_3_code or OTHER_LANGUAGE_API_NAME
+            (
+                OTHER_LANGUAGE_API_NAME
+                if lang.alpha_3_code == OTHER_LANGUAGE_ALPHA_3_CODE
+                else lang.alpha_3_code
+            )
             for lang in obj.guardians.all()[0].prefetched_languages_spoken_at_home
         ]
 
@@ -172,21 +177,99 @@ class VenueSerializer(
         return obj.address_with_translations
 
 
-class OccurrenceSerializer(serializers.ModelSerializer):
+_ATTENDED_SEATS_HELP_TEXT = (
+    "Total arrived physical seats (children + adults). "
+    "Uses occurrence attended_count_override when set. "
+    "attended_count and attended_seats are aliases for the same value."
+)
+
+
+SEAT_METRIC_FIELDS = (
+    "enrolment_count",
+    "enrolled_children_count",
+    "enrolled_adults_count",
+    "attended_enrolment_count",
+    "attended_count",
+    "attended_children_count",
+    "attended_adults_count",
+    "attended_seats",
+    "capacity",
+    "reserved_seats",
+)
+
+
+class SeatMetricsMixin(serializers.Serializer):
+    """Shared seat and attendance metric fields and getters for report serializers."""
+
     enrolment_count = serializers.SerializerMethodField(
-        help_text="Count of how many children have enrolled "
-        "in this occurrence of an event."
+        help_text="Total count of how many children have enrolled."
     )
-
+    enrolled_children_count = serializers.SerializerMethodField(
+        help_text="Total booked children (enrolled children + extra children)."
+    )
+    enrolled_adults_count = serializers.SerializerMethodField(
+        help_text="Total booked adults (accompanying guardians + extra guardians)."
+    )
+    attended_enrolment_count = serializers.SerializerMethodField(
+        help_text="Count of enrolments marked as attended."
+    )
     attended_count = serializers.SerializerMethodField(
-        help_text="Count of how many children atteded in this occurrence of an event."
+        help_text=_ATTENDED_SEATS_HELP_TEXT
     )
-
+    attended_children_count = serializers.SerializerMethodField(
+        help_text=(
+            "Total arrived children. "
+            "Uses occurrence attended_children_count_override when set."
+        )
+    )
+    attended_adults_count = serializers.SerializerMethodField(
+        help_text=(
+            "Total arrived adults. "
+            "Uses occurrence attended_adults_count_override when set."
+        )
+    )
+    attended_seats = serializers.SerializerMethodField(
+        help_text=_ATTENDED_SEATS_HELP_TEXT
+    )
     capacity = serializers.SerializerMethodField(
-        help_text="The total capacity of how many children can there participate "
-        "in this occurrence of an event."
+        help_text="The total physical seat capacity."
+    )
+    reserved_seats = serializers.SerializerMethodField(
+        help_text="Total count of reserved physical seats."
     )
 
+    def get_enrolment_count(self, obj) -> int:
+        return obj.get_enrolment_count()
+
+    def get_enrolled_children_count(self, obj) -> int:
+        return obj.get_enrolled_children_count()
+
+    def get_enrolled_adults_count(self, obj) -> int:
+        return obj.get_enrolled_adults_count()
+
+    def get_attended_enrolment_count(self, obj) -> int:
+        return obj.get_attended_enrolment_count()
+
+    def get_attended_count(self, obj) -> int:
+        return obj.get_attended_seats()
+
+    def get_attended_children_count(self, obj) -> int:
+        return obj.get_attended_children_count()
+
+    def get_attended_adults_count(self, obj) -> int:
+        return obj.get_attended_adults_count()
+
+    def get_attended_seats(self, obj) -> int:
+        return obj.get_attended_seats()
+
+    def get_capacity(self, obj) -> Optional[int]:
+        return obj.get_capacity()
+
+    def get_reserved_seats(self, obj) -> int:
+        return obj.get_reserved_seats()
+
+
+class OccurrenceSerializer(SeatMetricsMixin, serializers.ModelSerializer):
     venue = VenueSerializer(
         read_only=True,
         # To optimize the query, exclude django-parler translated fields and
@@ -203,23 +286,14 @@ class OccurrenceSerializer(serializers.ModelSerializer):
             "id",
             "time",
             "venue",
-            "enrolment_count",
-            "attended_count",
-            "capacity",
+            *SEAT_METRIC_FIELDS,
         ]
-
-    def get_enrolment_count(self, obj: Occurrence) -> int:
-        return obj.get_enrolment_count()
-
-    def get_attended_count(self, obj: Occurrence) -> int:
-        return obj.get_attended_enrolment_count()
-
-    def get_capacity(self, obj: Occurrence) -> Optional[int]:
-        return obj.get_capacity()
 
 
 class EventGroupSerializer(
-    DynamicFieldsModelSerializer, serializers.HyperlinkedModelSerializer
+    SeatMetricsMixin,
+    DynamicFieldsModelSerializer,
+    serializers.HyperlinkedModelSerializer,
 ):
     name = serializers.SerializerMethodField()
     project = ProjectSerializer(
@@ -236,18 +310,6 @@ class EventGroupSerializer(
     events_count = serializers.SerializerMethodField(
         help_text="Total count of events in this event group."
     )
-    enrolment_count = serializers.SerializerMethodField(
-        help_text="Total count of how many children have enrolled "
-        "in this event group's event occurrences."
-    )
-    attended_count = serializers.SerializerMethodField(
-        help_text="Count of how many children atteded "
-        "in this event group's event occurrences."
-    )
-    capacity = serializers.SerializerMethodField(
-        help_text="The total capacity of how many children can there participate "
-        "in this event group's event occurrences."
-    )
 
     class Meta:
         model = EventGroup
@@ -257,22 +319,11 @@ class EventGroupSerializer(
             "name",
             "project",
             "events_count",
-            "enrolment_count",
-            "attended_count",
-            "capacity",
+            *SEAT_METRIC_FIELDS,
         ]
 
     def get_events_count(self, obj: EventGroup) -> int:
         return obj.events.count()
-
-    def get_enrolment_count(self, obj: EventGroup) -> int:
-        return obj.get_enrolment_count()
-
-    def get_attended_count(self, obj: EventGroup) -> int:
-        return obj.get_attended_enrolment_count()
-
-    def get_capacity(self, obj: EventGroup) -> Optional[int]:
-        return obj.get_capacity()
 
     # NOTE: Fetching the translations from django-parler table
     # can cause lots of sub queries.
@@ -280,7 +331,7 @@ class EventGroupSerializer(
         return obj.name_with_translations
 
 
-class EventSerializer(serializers.ModelSerializer):
+class EventSerializer(SeatMetricsMixin, serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     project = ProjectSerializer(
         # To optimize the query, exclude django-parler translated fields and
@@ -313,17 +364,6 @@ class EventSerializer(serializers.ModelSerializer):
     occurrences_count = serializers.SerializerMethodField(
         help_text="Total count of occurrences in this event."
     )
-    enrolment_count = serializers.SerializerMethodField(
-        help_text="Total count of how many children have enrolled "
-        "in this event's occurrences."
-    )
-    attended_count = serializers.SerializerMethodField(
-        help_text="Count of how many children atteded in this event's occurrences."
-    )
-    capacity = serializers.SerializerMethodField(
-        help_text="The total capacity of how many children can there participate "
-        "in this event's occurrences."
-    )
 
     class Meta:
         model = Event
@@ -335,22 +375,11 @@ class EventSerializer(serializers.ModelSerializer):
             "occurrences",
             "ticket_system",
             "occurrences_count",
-            "enrolment_count",
-            "attended_count",
-            "capacity",
+            *SEAT_METRIC_FIELDS,
         ]
 
     def get_occurrences_count(self, obj: Event) -> int:
         return obj.occurrences.count()
-
-    def get_enrolment_count(self, obj: Event) -> int:
-        return obj.get_enrolment_count()
-
-    def get_attended_count(self, obj: Event) -> int:
-        return obj.get_attended_enrolment_count()
-
-    def get_capacity(self, obj: Event) -> Optional[int]:
-        return obj.get_capacity()
 
     # NOTE: Fetching the translations from django-parler table
     # can cause lots of sub queries.

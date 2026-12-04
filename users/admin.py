@@ -15,6 +15,7 @@ from django.utils.translation import gettext_lazy as _
 from guardian.admin import GuardedModelAdmin
 
 from children.models import Relationship
+from languages.forms import LanguageSpokenAtHomeInlineForm
 from languages.models import Language
 from projects.models import Project
 from reports.models import Permission as ReportPermission
@@ -46,6 +47,7 @@ class GuardianForm(forms.ModelForm):
 
 class LanguagesSpokenAtHomeInline(admin.TabularInline):
     model = Language.guardians.through
+    form = LanguageSpokenAtHomeInlineForm
     extra = 0
     verbose_name = _("Language spoken at home")
     verbose_name_plural = _("Languages spoken at home")
@@ -153,10 +155,45 @@ class UserAdmin(
         "date_joined",
         "last_login",
     )
-    fieldsets = list(DjangoUserAdmin.fieldsets) + [
+    # Note: DjangoUserAdmin.fieldsets[2] is the default ('Permissions', {...})
+    # fieldset. We deliberately override and replace fieldsets[2] by inserting
+    # UUID and Organisations, separating Groups into its own fieldset, and
+    # collapsing user_permissions into a dedicated "User's global permissions"
+    # fieldset with a warning. Fieldsets [:2] (credentials and personal info)
+    # and [3:] (important dates) are preserved. Unit tests in
+    # users/tests/test_admin.py guard against upstream Django fieldset order changes.
+    fieldsets = (
+        *DjangoUserAdmin.fieldsets[:2],
         ("UUID", {"fields": ("uuid",)}),
-    ]
+        ("Organisations", {"fields": ("organisations",)}),
+        (
+            _("Groups"),
+            {
+                "fields": ("groups",),
+            },
+        ),
+        (
+            _("User's global permissions"),
+            {
+                "classes": ("collapse",),
+                "description": _(
+                    "Warning: Permissions assigned here are GLOBAL and grant "
+                    "access across all projects. In Kukkuu, global permissions "
+                    "should never be applied, except maybe in development usage. "
+                    "Permissions should be handled from project groups."
+                ),
+                "fields": (
+                    "is_active",
+                    "is_staff",
+                    "is_superuser",
+                    "user_permissions",
+                ),
+            },
+        ),
+        *DjangoUserAdmin.fieldsets[3:],
+    )
     readonly_fields = ("uuid",)
+    autocomplete_fields = ["organisations"]
     list_filter = (
         ("guardian", admin.EmptyFieldListFilter),
         "is_staff",

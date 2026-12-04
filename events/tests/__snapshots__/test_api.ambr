@@ -68,6 +68,7 @@
           }),
           'publishedAt': None,
           'readyForEventGroupPublishing': False,
+          'registrationOpensAt': None,
           'ticketSystem': dict({
             'type': 'INTERNAL',
           }),
@@ -90,38 +91,23 @@
     'data': dict({
       'addOccurrence': dict({
         'occurrence': dict({
+          'accessibilities': list([
+          ]),
           'capacity': 35,
           'capacityOverride': None,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'FI',
+          'languages': list([
+            dict({
+              'alpha3Code': 'swe',
+            }),
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
           'ticketSystem': dict({
             'type': 'INTERNAL',
-          }),
-          'time': '1986-12-12T16:40:48+00:00',
-          'venue': dict({
-            'createdAt': '2020-12-12T00:00:00+00:00',
-          }),
-        }),
-      }),
-    }),
-  })
-# ---
-# name: test_add_occurrence_ticket_system_url
-  dict({
-    'data': dict({
-      'addOccurrence': dict({
-        'occurrence': dict({
-          'capacity': 9,
-          'capacityOverride': None,
-          'event': dict({
-            'createdAt': '2020-12-12T00:00:00+00:00',
-          }),
-          'occurrenceLanguage': 'FI',
-          'ticketSystem': dict({
-            'type': 'TICKETMASTER',
-            'url': 'https://example.com',
           }),
           'time': '1986-12-12T16:40:48+00:00',
           'venue': dict({
@@ -254,7 +240,7 @@
       'enrolOccurrence': dict({
         'enrolment': dict({
           'child': dict({
-            'name': 'Sandra Hudson',
+            'name': 'Laura Dennis',
           }),
           'createdAt': '2020-12-12T00:00:00+00:00',
           'occurrence': dict({
@@ -275,17 +261,17 @@
             dict({
               'node': dict({
                 'child': dict({
-                  'name': 'Sandra Hudson',
+                  'name': 'Laura Dennis',
                 }),
               }),
             }),
           ]),
         }),
         'event': dict({
-          'capacityPerOccurrence': 9,
+          'capacityPerOccurrence': 48,
           'duration': 1,
           'image': 'http://testserver/media/law.jpg',
-          'participantsPerInvite': 'FAMILY',
+          'participantsPerInvite': 'CHILD_AND_GUARDIAN',
           'publishedAt': '2020-12-12T00:00:00+00:00',
           'translations': list([
             dict({
@@ -296,8 +282,12 @@
             }),
           ]),
         }),
-        'occurrenceLanguage': 'FI',
-        'remainingCapacity': 5,
+        'languages': list([
+          dict({
+            'alpha3Code': 'fin',
+          }),
+        ]),
+        'remainingCapacity': 40,
         'ticketSystem': dict({
           'type': 'INTERNAL',
         }),
@@ -388,45 +378,6 @@
             }),
           }),
         ]),
-      }),
-    }),
-  })
-# ---
-# name: test_event_group_events_filtering_by_available_for_child_id
-  dict({
-    'data': dict({
-      'eventGroup': dict({
-        'events': dict({
-          'edges': list([
-            dict({
-              'node': dict({
-                'name': 'ME ME ME',
-              }),
-            }),
-          ]),
-        }),
-      }),
-    }),
-  })
-# ---
-# name: test_event_group_events_filtering_by_available_for_child_id.1
-  dict({
-    'data': dict({
-      'eventGroup': dict({
-        'events': dict({
-          'edges': list([
-            dict({
-              'node': dict({
-                'name': 'Sit future dream party door better performance.',
-              }),
-            }),
-            dict({
-              'node': dict({
-                'name': 'ME ME ME',
-              }),
-            }),
-          ]),
-        }),
       }),
     }),
   })
@@ -596,7 +547,7 @@
             }),
           ]),
         }),
-        'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+        'participantsPerInvite': 'FAMILY',
         'project': dict({
           'year': 2020,
         }),
@@ -864,7 +815,7 @@
                   }),
                 ]),
               }),
-              'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+              'participantsPerInvite': 'FAMILY',
               'project': dict({
                 'year': 2020,
               }),
@@ -933,7 +884,7 @@
                   }),
                 ]),
               }),
-              'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+              'participantsPerInvite': 'FAMILY',
               'project': dict({
                 'year': 2020,
               }),
@@ -992,7 +943,7 @@
                   }),
                 ]),
               }),
-              'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+              'participantsPerInvite': 'FAMILY',
               'project': dict({
                 'year': 2020,
               }),
@@ -1083,10 +1034,10 @@
           ]),
         }),
         'event': dict({
-          'capacityPerOccurrence': 9,
+          'capacityPerOccurrence': 48,
           'duration': 1,
           'image': 'http://testserver/media/law.jpg',
-          'participantsPerInvite': 'FAMILY',
+          'participantsPerInvite': 'CHILD_AND_GUARDIAN',
           'publishedAt': '2020-12-12T00:00:00+00:00',
           'translations': list([
             dict({
@@ -1097,8 +1048,12 @@
             }),
           ]),
         }),
-        'occurrenceLanguage': 'FI',
-        'remainingCapacity': 6,
+        'languages': list([
+          dict({
+            'alpha3Code': 'fin',
+          }),
+        ]),
+        'remainingCapacity': 42,
         'ticketSystem': dict({
           'type': 'INTERNAL',
         }),
@@ -1130,114 +1085,6 @@
     }),
   })
 # ---
-# name: test_occurrence_capacity[0-0]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 0,
-        'capacityOverride': 0,
-        'enrolmentCount': 0,
-        'remainingCapacity': 0,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[5-0]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 5,
-        'capacityOverride': 5,
-        'enrolmentCount': 0,
-        'remainingCapacity': 5,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[5-4]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 5,
-        'capacityOverride': 5,
-        'enrolmentCount': 4,
-        'remainingCapacity': 1,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[5-5]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 5,
-        'capacityOverride': 5,
-        'enrolmentCount': 5,
-        'remainingCapacity': 0,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[5-6]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 5,
-        'capacityOverride': 5,
-        'enrolmentCount': 6,
-        'remainingCapacity': 0,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[None-0]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 10,
-        'capacityOverride': None,
-        'enrolmentCount': 0,
-        'remainingCapacity': 10,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[None-10]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 10,
-        'capacityOverride': None,
-        'enrolmentCount': 10,
-        'remainingCapacity': 0,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[None-11]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 10,
-        'capacityOverride': None,
-        'enrolmentCount': 11,
-        'remainingCapacity': 0,
-      }),
-    }),
-  })
-# ---
-# name: test_occurrence_capacity[None-9]
-  dict({
-    'data': dict({
-      'occurrence': dict({
-        'capacity': 10,
-        'capacityOverride': None,
-        'enrolmentCount': 9,
-        'remainingCapacity': 1,
-      }),
-    }),
-  })
-# ---
 # name: test_occurrence_query_normal_user
   dict({
     'data': dict({
@@ -1248,10 +1095,10 @@
           ]),
         }),
         'event': dict({
-          'capacityPerOccurrence': 9,
+          'capacityPerOccurrence': 48,
           'duration': 1,
           'image': 'http://testserver/media/law.jpg',
-          'participantsPerInvite': 'FAMILY',
+          'participantsPerInvite': 'CHILD_AND_GUARDIAN',
           'publishedAt': '2020-12-12T00:00:00+00:00',
           'translations': list([
             dict({
@@ -1262,8 +1109,12 @@
             }),
           ]),
         }),
-        'occurrenceLanguage': 'FI',
-        'remainingCapacity': 9,
+        'languages': list([
+          dict({
+            'alpha3Code': 'fin',
+          }),
+        ]),
+        'remainingCapacity': 48,
         'ticketSystem': dict({
           'type': 'INTERNAL',
         }),
@@ -1340,26 +1191,6 @@
           dict({
             'node': dict({
               'time': '1970-01-01T12:00:00+00:00',
-            }),
-          }),
-        ]),
-      }),
-    }),
-  })
-# ---
-# name: test_occurrences_filter_by_language
-  dict({
-    'data': dict({
-      'occurrences': dict({
-        'edges': list([
-          dict({
-            'node': dict({
-              'time': '1988-06-02T17:48:36.943149+00:00',
-            }),
-          }),
-          dict({
-            'node': dict({
-              'time': '1998-01-14T18:56:11.484399+00:00',
             }),
           }),
         ]),
@@ -1526,10 +1357,10 @@
             'node': dict({
               'enrolmentCount': 0,
               'event': dict({
-                'capacityPerOccurrence': 9,
+                'capacityPerOccurrence': 48,
                 'duration': 1,
                 'image': 'http://testserver/media/law.jpg',
-                'participantsPerInvite': 'FAMILY',
+                'participantsPerInvite': 'CHILD_AND_GUARDIAN',
                 'publishedAt': '2020-12-12T00:00:00+00:00',
                 'translations': list([
                   dict({
@@ -1540,7 +1371,7 @@
                   }),
                 ]),
               }),
-              'remainingCapacity': 9,
+              'remainingCapacity': 48,
               'ticketSystem': dict({
                 'type': 'INTERNAL',
               }),
@@ -1584,10 +1415,10 @@
             'node': dict({
               'enrolmentCount': 0,
               'event': dict({
-                'capacityPerOccurrence': 9,
+                'capacityPerOccurrence': 48,
                 'duration': 1,
                 'image': 'http://testserver/media/law.jpg',
-                'participantsPerInvite': 'FAMILY',
+                'participantsPerInvite': 'CHILD_AND_GUARDIAN',
                 'publishedAt': '2020-12-12T00:00:00+00:00',
                 'translations': list([
                   dict({
@@ -1598,7 +1429,7 @@
                   }),
                 ]),
               }),
-              'remainingCapacity': 9,
+              'remainingCapacity': 48,
               'ticketSystem': dict({
                 'type': 'INTERNAL',
               }),
@@ -1635,7 +1466,7 @@
                 'capacityPerOccurrence': 47,
                 'duration': 245,
                 'image': 'http://testserver/media/answer.jpg',
-                'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+                'participantsPerInvite': 'FAMILY',
                 'publishedAt': None,
                 'translations': list([
                   dict({
@@ -1690,6 +1521,7 @@
       'publishEvent': dict({
         'event': dict({
           'publishedAt': '2020-12-12T00:00:00+00:00',
+          'registrationOpensAt': '2020-12-24T12:00:00+00:00',
         }),
       }),
     }),
@@ -1701,6 +1533,7 @@
       'publishEvent': dict({
         'event': dict({
           'publishedAt': '2020-12-12T00:00:00+00:00',
+          'registrationOpensAt': '2020-12-24T12:00:00+00:00',
         }),
       }),
     }),
@@ -1716,6 +1549,7 @@
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-12T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-24T12:00:00+00:00',
                 }),
               }),
             ]),
@@ -1736,6 +1570,7 @@
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-12T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-24T12:00:00+00:00',
                 }),
               }),
             ]),
@@ -1752,6 +1587,7 @@
       'publishEvent': dict({
         'event': dict({
           'publishedAt': '2020-12-12T00:00:00+00:00',
+          'registrationOpensAt': '2020-12-24T12:00:00+00:00',
         }),
       }),
     }),
@@ -1763,6 +1599,7 @@
       'publishEvent': dict({
         'event': dict({
           'publishedAt': '2020-12-12T00:00:00+00:00',
+          'registrationOpensAt': '2020-12-24T12:00:00+00:00',
         }),
       }),
     }),
@@ -1778,11 +1615,13 @@
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-11T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-11T00:00:00+00:00',
                 }),
               }),
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-12T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-24T12:00:00+00:00',
                 }),
               }),
             ]),
@@ -1803,11 +1642,13 @@
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-11T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-11T00:00:00+00:00',
                 }),
               }),
               dict({
                 'node': dict({
                   'publishedAt': '2020-12-12T00:00:00+00:00',
+                  'registrationOpensAt': '2020-12-24T12:00:00+00:00',
                 }),
               }),
             ]),
@@ -1835,6 +1676,7 @@
           }),
           'publishedAt': None,
           'readyForEventGroupPublishing': False,
+          'registrationOpensAt': None,
           'ticketSystem': dict({
             'type': 'INTERNAL',
           }),
@@ -2002,7 +1844,7 @@
             'edges': list([
             ]),
           }),
-          'participantsPerInvite': 'CHILD_AND_1_OR_2_GUARDIANS',
+          'participantsPerInvite': 'FAMILY',
           'readyForEventGroupPublishing': True,
           'ticketSystem': dict({
             'type': 'INTERNAL',
@@ -2029,13 +1871,19 @@
     'data': dict({
       'updateOccurrence': dict({
         'occurrence': dict({
+          'accessibilities': list([
+          ]),
           'capacity': 5,
           'capacityOverride': 5,
           'enrolmentCount': 0,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'SV',
+          'languages': list([
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
           'remainingCapacity': 5,
           'ticketSystem': dict({
             'type': 'INTERNAL',
@@ -2054,13 +1902,19 @@
     'data': dict({
       'updateOccurrence': dict({
         'occurrence': dict({
+          'accessibilities': list([
+          ]),
           'capacity': 5,
           'capacityOverride': 5,
           'enrolmentCount': 0,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'SV',
+          'languages': list([
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
           'remainingCapacity': 5,
           'ticketSystem': dict({
             'type': 'INTERNAL',
@@ -2079,14 +1933,20 @@
     'data': dict({
       'updateOccurrence': dict({
         'occurrence': dict({
-          'capacity': 5,
-          'capacityOverride': 5,
+          'accessibilities': list([
+          ]),
+          'capacity': 0,
+          'capacityOverride': None,
           'enrolmentCount': 0,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'SV',
-          'remainingCapacity': 5,
+          'languages': list([
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
+          'remainingCapacity': 0,
           'ticketSystem': dict({
             'type': 'TICKETMASTER',
             'url': 'https://updated.example.com',
@@ -2105,14 +1965,20 @@
     'data': dict({
       'updateOccurrence': dict({
         'occurrence': dict({
-          'capacity': 5,
-          'capacityOverride': 5,
+          'accessibilities': list([
+          ]),
+          'capacity': 0,
+          'capacityOverride': None,
           'enrolmentCount': 0,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'SV',
-          'remainingCapacity': 5,
+          'languages': list([
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
+          'remainingCapacity': 0,
           'ticketSystem': dict({
             'type': 'TICKETMASTER',
             'url': '',
@@ -2131,14 +1997,20 @@
     'data': dict({
       'updateOccurrence': dict({
         'occurrence': dict({
-          'capacity': 5,
-          'capacityOverride': 5,
+          'accessibilities': list([
+          ]),
+          'capacity': 0,
+          'capacityOverride': None,
           'enrolmentCount': 0,
           'event': dict({
             'createdAt': '2020-12-12T00:00:00+00:00',
           }),
-          'occurrenceLanguage': 'SV',
-          'remainingCapacity': 5,
+          'languages': list([
+            dict({
+              'alpha3Code': 'fin',
+            }),
+          ]),
+          'remainingCapacity': 0,
           'ticketSystem': dict({
             'type': 'TICKETMASTER',
             'url': 'https://updated.example.com',
@@ -2170,15 +2042,25 @@
     'data': dict({
       'updateTicketAttended': dict({
         'ticket': dict({
+          'arrivedChildrenCount': 0,
+          'arrivedGuardiansCount': 0,
           'attended': False,
+          'bookedChildrenCount': 1,
+          'bookedGuardiansCount': 1,
           'eventName': 'Record card my. Sure sister return.',
           'occurrenceArrivalStatus': dict({
             'attendedEnrolmentCount': 0,
+            'attendedSeats': 0,
+            'capacity': 24,
             'enrolmentCount': 1,
+            'handledEnrolmentCount': 1,
+            'pendingArrivalSeats': 0,
+            'remainingEmptySeats': 24,
+            'reservedSeats': 2,
           }),
           'occurrenceTime': '2020-12-12T00:00:00+00:00',
           'validity': True,
-          'venueName': 'Remember stay public high concern glass person.',
+          'venueName': 'Newspaper force newspaper business himself exist.',
         }),
       }),
     }),
@@ -2189,15 +2071,25 @@
     'data': dict({
       'updateTicketAttended': dict({
         'ticket': dict({
+          'arrivedChildrenCount': 1,
+          'arrivedGuardiansCount': 1,
           'attended': True,
+          'bookedChildrenCount': 1,
+          'bookedGuardiansCount': 1,
           'eventName': 'Record card my. Sure sister return.',
           'occurrenceArrivalStatus': dict({
             'attendedEnrolmentCount': 1,
+            'attendedSeats': 2,
+            'capacity': 24,
             'enrolmentCount': 1,
+            'handledEnrolmentCount': 1,
+            'pendingArrivalSeats': 0,
+            'remainingEmptySeats': 22,
+            'reservedSeats': 2,
           }),
           'occurrenceTime': '2020-12-12T00:00:00+00:00',
           'validity': True,
-          'venueName': 'Remember stay public high concern glass person.',
+          'venueName': 'Newspaper force newspaper business himself exist.',
         }),
       }),
     }),
@@ -2208,15 +2100,25 @@
     'data': dict({
       'updateTicketAttended': dict({
         'ticket': dict({
+          'arrivedChildrenCount': 0,
+          'arrivedGuardiansCount': 0,
           'attended': False,
+          'bookedChildrenCount': 1,
+          'bookedGuardiansCount': 1,
           'eventName': 'Record card my. Sure sister return.',
           'occurrenceArrivalStatus': dict({
             'attendedEnrolmentCount': 0,
+            'attendedSeats': 0,
+            'capacity': 24,
             'enrolmentCount': 1,
+            'handledEnrolmentCount': 1,
+            'pendingArrivalSeats': 0,
+            'remainingEmptySeats': 24,
+            'reservedSeats': 2,
           }),
           'occurrenceTime': '2020-12-12T00:00:00+00:00',
           'validity': True,
-          'venueName': 'Remember stay public high concern glass person.',
+          'venueName': 'Newspaper force newspaper business himself exist.',
         }),
       }),
     }),
@@ -2227,15 +2129,25 @@
     'data': dict({
       'updateTicketAttended': dict({
         'ticket': dict({
+          'arrivedChildrenCount': 1,
+          'arrivedGuardiansCount': 1,
           'attended': True,
+          'bookedChildrenCount': 1,
+          'bookedGuardiansCount': 1,
           'eventName': 'Record card my. Sure sister return.',
           'occurrenceArrivalStatus': dict({
             'attendedEnrolmentCount': 1,
+            'attendedSeats': 2,
+            'capacity': 24,
             'enrolmentCount': 1,
+            'handledEnrolmentCount': 1,
+            'pendingArrivalSeats': 0,
+            'remainingEmptySeats': 22,
+            'reservedSeats': 2,
           }),
           'occurrenceTime': '2020-12-12T00:00:00+00:00',
           'validity': True,
-          'venueName': 'Remember stay public high concern glass person.',
+          'venueName': 'Newspaper force newspaper business himself exist.',
         }),
       }),
     }),
@@ -2245,12 +2157,13 @@
   dict({
     'data': dict({
       'verifyTicket': dict({
+        'arrivedChildrenCount': None,
+        'arrivedGuardiansCount': None,
         'attended': None,
+        'bookedChildrenCount': 1,
+        'bookedGuardiansCount': 1,
         'eventName': 'Record card my. Sure sister return.',
-        'occurrenceArrivalStatus': dict({
-          'attendedEnrolmentCount': 0,
-          'enrolmentCount': 1,
-        }),
+        'occurrenceArrivalStatus': None,
         'occurrenceTime': '2020-12-11T00:00:00+00:00',
         'validity': False,
         'venueName': 'Remember stay public high concern glass person.',
@@ -2262,15 +2175,25 @@
   dict({
     'data': dict({
       'verifyTicket': dict({
+        'arrivedChildrenCount': None,
+        'arrivedGuardiansCount': None,
         'attended': None,
+        'bookedChildrenCount': 1,
+        'bookedGuardiansCount': 1,
         'eventName': 'Record card my. Sure sister return.',
         'occurrenceArrivalStatus': dict({
           'attendedEnrolmentCount': 0,
+          'attendedSeats': 0,
+          'capacity': 24,
           'enrolmentCount': 1,
+          'handledEnrolmentCount': 0,
+          'pendingArrivalSeats': 2,
+          'remainingEmptySeats': 24,
+          'reservedSeats': 2,
         }),
         'occurrenceTime': '2020-12-12T00:00:00+00:00',
         'validity': True,
-        'venueName': 'Remember stay public high concern glass person.',
+        'venueName': 'Newspaper force newspaper business himself exist.',
       }),
     }),
   })

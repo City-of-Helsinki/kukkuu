@@ -1,5 +1,4 @@
 import logging
-from copy import deepcopy
 from datetime import timedelta
 from typing import List, Optional
 
@@ -9,55 +8,73 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Prefetch, Q, prefetch_related_objects
 from django.utils import timezone
 from django.utils.translation import get_language
+from django.utils.translation import gettext_lazy as _
 from graphene import Connection, ObjectType, relay
 from graphene_django import DjangoObjectType
 from graphene_django.filter import DjangoFilterConnectionField
+from graphene_django.utils import bypass_get_queryset
 from graphene_file_upload.scalars import Upload
 from graphql_relay import from_global_id
 
+from children.cache import ChildRequestCache
 from children.models import Child
 from children.schema import ChildNode
 from common.schema import ErrorType, LanguageEnum
 from common.utils import (
-    check_can_user_administer,
     get_node_id_from_global_id,
     get_obj_if_user_can_administer,
     login_required,
     map_enums_to_values_in_kwargs,
     project_user_required,
-    update_object,
     update_object_with_translations,
 )
-from events.consts import ENROLMENT_DENIED_REASON_TO_GRAPHQL_ERROR
+from events.consts import (
+    ENROLMENT_DENIED_REASON_TO_GRAPHQL_ERROR,
+    MIN_SEATS_PER_ENROLMENT,
+)
+from events.enums import EnrolmentDeniedReason, InvitationMessageFormat
 from events.exceptions import (
     InvalidTicketSystemError,
     NoFreePasswordsError,
     PasswordAlreadyAssignedError,
 )
 from events.filters import EventFilter, OccurrenceFilter
-from events.models import Enrolment, Event, EventGroup, Occurrence, TicketSystemPassword
+from events.models import (
+    Enrolment,
+    Event,
+    EventGroup,
+    Occurrence,
+    TicketSystemPassword,
+)
+from events.services import (
+    UNSET,
+    EnrolmentAPIService,
+    EventAPIService,
+    OccurrenceAPIService,
+)
 from events.ticket_service import check_ticket_validity
 from kukkuu.exceptions import (
     ApiUsageError,
     DataValidationError,
     EventAlreadyPublishedError,
-    EventGroupAlreadyPublishedError,
     NoFreeTicketSystemPasswordsError,
     ObjectDoesNotExistError,
-    OccurrenceYearMismatchError,
     PastEnrolmentError,
-    SingleEventsDisallowedError,
     TicketSystemPasswordAlreadyAssignedError,
     TicketSystemPasswordNothingToImportError,
     TicketVerificationError,
     TooLateToUnenrolError,
 )
 from kukkuu.utils import get_kukkuu_error_by_code
+from languages.models import Language
+from languages.schema import LanguageNode
 from projects.models import Project
-from venues.models import Venue
+from tags.models import Accessibility, ThemePath
+from tags.schema import AccessibilityNode, ThemePathNode
+from users.cache import UserRequestCache
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +83,33 @@ EventTranslation = apps.get_model("events", "EventTranslation")
 EventGroupTranslation = apps.get_model("events", "EventGroupTranslation")
 
 
-def validate_enrolment(child: Child, occurrence: Occurrence) -> None:
-    if reason := occurrence.get_enrolment_denied_reason(child):
+def validate_extra_participants(
+    event: Event, extra_children_count: int, extra_guardians_count: int
+) -> None:
+    if extra_children_count < 0 or extra_guardians_count < 0:
+        raise DataValidationError("Extra participant counts cannot be negative.")
+
+    max_children, max_guardians = Event.MAX_EXTRA_PARTICIPANTS.get(
+        event.participants_per_invite, (0, 0)
+    )
+    if extra_children_count > max_children:
+        raise DataValidationError(
+            f"Extra children count exceeds limit ({max_children}) for "
+            f"{event.participants_per_invite}."
+        )
+    if extra_guardians_count > max_guardians:
+        raise DataValidationError(
+            f"Extra guardians count exceeds limit ({max_guardians}) for "
+            f"{event.participants_per_invite}."
+        )
+
+
+def validate_enrolment(
+    child: Child, occurrence: Occurrence, requested_seats: int = MIN_SEATS_PER_ENROLMENT
+) -> None:
+    if reason := occurrence.get_enrolment_denied_reason(
+        child, requested_seats=requested_seats
+    ):
         raise ENROLMENT_DENIED_REASON_TO_GRAPHQL_ERROR[reason]
 
 
@@ -92,29 +134,27 @@ def validate_enrolment_deletion(enrolment: Enrolment) -> None:
         )
 
 
-def validate_occurrence_input(kwargs, occurrence: Occurrence = None) -> None:
-    if time := kwargs.get("time"):
-        if occurrence:
-            # Don't consider the occurrence which is being updated
-            existing_occurrences = occurrence.event.occurrences.exclude(
-                pk=occurrence.pk
-            )
-        else:
-            event = Event.objects.get(pk=kwargs["event_id"])
-            existing_occurrences = event.occurrences.all()
+def get_visible_ticket_system_url(event: Event, url: str, user) -> Optional[str]:
+    """
+    Hide the external ticket system URL before the event's registration opens from
+    users who can't administer the event.
 
-        if (
-            existing_occurrences.exists()
-            and not existing_occurrences.filter(time__year=time.year).exists()
-        ):
-            raise OccurrenceYearMismatchError(
-                "Occurrence has different year than the rest of the event occurrences"
-            )
+    :return: None if the given event's registration is not open and the user can not
+        administer the event, otherwise the given url.
+    """
+    if event.is_registration_open() or event.can_user_administer(user):
+        return url
+    return None
+
+
+TICKET_SYSTEM_URL_DESCRIPTION = (
+    "Null before the event's registration opens, unless the user can administer "
+    "the event."
+)
 
 
 class EventParticipantsPerInvite(graphene.Enum):
     CHILD_AND_GUARDIAN = "child_and_guardian"
-    CHILD_AND_1_OR_2_GUARDIANS = "child_and_1_or_2_guardians"
     FAMILY = "family"
 
 
@@ -123,6 +163,13 @@ class TicketSystem(graphene.Enum):
     TICKETMASTER = Event.TICKETMASTER
     LIPPUPISTE = Event.LIPPUPISTE
     TIXLY = Event.TIXLY
+
+
+EnrolmentDeniedReasonEnum = graphene.Enum.from_enum(EnrolmentDeniedReason)
+ENROLMENT_DENIED_REASON_DESCRIPTION = (
+    "Null if the child can enroll, otherwise a reason why not."
+)
+InvitationMessageFormatEnum = graphene.Enum.from_enum(InvitationMessageFormat)
 
 
 class EventTicketSystem(graphene.Interface):
@@ -148,28 +195,28 @@ class EventTicketSystem(graphene.Interface):
             )
 
 
+EVENT_END_TIME_DEPRECATION_REASON = (
+    "Deprecated in favor of the event's single occurrence time."
+)
+
+
 class ExternalEventTicketSystem(ObjectType):
     child_password = graphene.String(child_id=graphene.ID())
     has_any_free_passwords = graphene.Boolean(required=True)
     free_password_count = graphene.Int(required=True)
     used_password_count = graphene.Int(required=True)
-    url = graphene.String(required=True)
-    end_time = graphene.DateTime()
+    url = graphene.String(description=TICKET_SYSTEM_URL_DESCRIPTION)
+    # Note: end_time is deprecated in favor of external event occurrences.
+    # Kept for backwards compatibility.
+    end_time = graphene.DateTime(deprecation_reason=EVENT_END_TIME_DEPRECATION_REASON)
 
     class Meta:
         abstract = True
 
     @staticmethod
     def resolve_child_password(event: Event, info, **kwargs):
-        try:
-            child = Child.objects.user_can_view(info.context.user).get(
-                id=get_node_id_from_global_id(kwargs["child_id"], "ChildNode")
-            )
-            return event.ticket_system_passwords.get(child=child).value
-        except TicketSystemPassword.DoesNotExist:
-            return None
-        except Child.DoesNotExist as e:
-            raise ObjectDoesNotExistError(e)
+        child = ChildRequestCache.get_or_fetch(info, kwargs["child_id"])
+        return child.get_ticket_system_passwords_by_event_id().get(event.id)
 
     @staticmethod
     @login_required
@@ -185,6 +232,8 @@ class ExternalEventTicketSystem(ObjectType):
             bool: True if there is at least one free password available for the event,
                   otherwise False.
         """
+        if hasattr(event, "_has_free_passwords"):
+            return bool(event._has_free_passwords)
         return event.ticket_system_passwords.free().count() > 0
 
     @staticmethod
@@ -203,7 +252,9 @@ class ExternalEventTicketSystem(ObjectType):
 
     @staticmethod
     def resolve_url(event: Event, info, **kwargs):
-        return event.ticket_system_url
+        return EventAPIService.get_visible_ticket_system_url(
+            event, event.ticket_system_url, info.context.user
+        )
 
     @staticmethod
     def resolve_end_time(event: Event, info, **kwargs):
@@ -238,6 +289,43 @@ class EventTranslationType(DjangoObjectType):
         exclude = ("id", "master")
 
 
+class EventsConnection(graphene.Connection):
+    class Meta:
+        abstract = True
+
+    count = graphene.Int(required=True)
+
+    def resolve_count(self, info, **kwargs):
+        """Return the total count of events matching the connection query."""
+        return self.length
+
+
+class PrefetchableFilterConnectionField(DjangoFilterConnectionField):
+    """
+    FilterConnectionField that supports returning a pre-filtered Python list.
+
+    When `EventNode.resolve_occurrences` detects that `_prefetched_upcoming_occurrences`
+    is populated and only `upcoming=True` (plus standard Relay pagination args) was
+    requested, it returns the prefetched list directly. Returning that list here
+    is safe because the `Prefetch` queryset in `EventSearchService.get_base_queryset`
+    already applied `Occurrence.objects.user_can_view(user).upcoming()`, capacity
+    annotations, and chronological ordering.
+    """
+
+    @classmethod
+    def resolve_queryset(
+        cls, connection, iterable, info, args, filtering_args, filterset_class
+    ):
+        """
+        Resolve the queryset or pass through an already-filtered Python list.
+        """
+        if isinstance(iterable, list):
+            return iterable
+        return super().resolve_queryset(
+            connection, iterable, info, args, filtering_args, filterset_class
+        )
+
+
 class EventNode(DjangoObjectType):
     name = graphene.String()
     description = graphene.String()
@@ -245,11 +333,20 @@ class EventNode(DjangoObjectType):
     image_alt_text = graphene.String()
     participants_per_invite = EventParticipantsPerInvite(required=True)
     ticket_system = graphene.Field(EventTicketSystem)
+    organisation = graphene.Field("organisations.schema.OrganisationNode")
+    theme_paths = graphene.List(graphene.NonNull(ThemePathNode), required=True)
+    occurrences = PrefetchableFilterConnectionField("events.schema.OccurrenceNode")
+    can_user_administer = graphene.Boolean()
     can_child_enroll = graphene.Boolean(child_id=graphene.ID(required=True))
+    enrolment_denied_reason = EnrolmentDeniedReasonEnum(
+        child_id=graphene.ID(required=True),
+        description=ENROLMENT_DENIED_REASON_DESCRIPTION,
+    )
 
     class Meta:
         model = Event
         interfaces = (relay.Node,)
+        connection_class = EventsConnection
         filterset_class = EventFilter
         fields = (
             "id",
@@ -261,6 +358,7 @@ class EventNode(DjangoObjectType):
             "duration",
             "capacity_per_occurrence",
             "published_at",
+            "registration_opens_at",
             "project",
             "event_group",
             "ready_for_event_group_publishing",
@@ -271,6 +369,15 @@ class EventNode(DjangoObjectType):
             "description",
             "short_description",
             "ticket_system",
+            "organisation",
+            "theme_paths",
+            "can_user_administer",
+        )
+
+    def resolve_can_user_administer(self, info):
+        return self.can_user_administer(
+            info.context.user,
+            user_organisation_ids=UserRequestCache.get_organisation_ids(info),
         )
 
     @classmethod
@@ -279,11 +386,16 @@ class EventNode(DjangoObjectType):
         lang = get_language()
         return (
             queryset.user_can_view(info.context.user)
+            .select_related("project")
             .prefetch_related(
                 Prefetch(
                     "translations",
                     queryset=EventTranslation.objects.order_by("language_code"),
-                )
+                ),
+                Prefetch(
+                    "theme_paths",
+                    queryset=ThemePathNode.get_queryset(ThemePath.objects.all(), info),
+                ),
             )
             .order_by("-created_at")
             .language(lang)
@@ -294,12 +406,29 @@ class EventNode(DjangoObjectType):
     def get_node(cls, info, id):
         return super().get_node(info, id)
 
+    def resolve_theme_paths(self, info, **kwargs):
+        prefetch_related_objects(
+            [self],
+            Prefetch(
+                "theme_paths",
+                queryset=ThemePathNode.get_queryset(ThemePath.objects.all(), info),
+            ),
+        )
+        return self.theme_paths.all()
+
     def resolve_image(self, info, **kwargs):
         if self.image:
             return info.context.build_absolute_uri(self.image.url)
         return ""
 
     def resolve_occurrences(self, info, **kwargs):
+        if (
+            hasattr(self, "_prefetched_upcoming_occurrences")
+            and set(kwargs.keys())
+            <= {"upcoming", "first", "after", "last", "before", "offset"}
+            and kwargs.get("upcoming") is True
+        ):
+            return self._prefetched_upcoming_occurrences
         return self.occurrences.annotate(
             enrolment_count=Count("enrolments", distinct=True)
         ).order_by("time")
@@ -312,12 +441,12 @@ class EventNode(DjangoObjectType):
         return self
 
     def resolve_can_child_enroll(self: Event, info, **kwargs) -> Optional[bool]:
-        child_id = get_node_id_from_global_id(kwargs["child_id"], "ChildNode")
-        try:
-            child = Child.objects.user_can_view(info.context.user).get(id=child_id)
-        except Child.DoesNotExist as e:
-            raise ObjectDoesNotExistError(e)
+        child = ChildRequestCache.get_or_fetch(info, kwargs["child_id"])
         return self.can_child_enroll(child)
+
+    def resolve_enrolment_denied_reason(self: Event, info, **kwargs):
+        child = ChildRequestCache.get_or_fetch(info, kwargs["child_id"])
+        return self.get_enrolment_denied_reason(child)
 
 
 class EventConnection(Connection):
@@ -338,7 +467,24 @@ class EventGroupNode(DjangoObjectType):
     description = graphene.String()
     short_description = graphene.String()
     image_alt_text = graphene.String()
+    invitation_message = graphene.String(
+        format=InvitationMessageFormatEnum(
+            default_value=InvitationMessageFormat.TEXT.value,
+            description=(
+                "Format of the invitation message. "
+                "Defaults to plain text without HTML tags."
+            ),
+        ),
+        description=(
+            "Invitation letter for the event group in the active language, "
+            "without email footer/unsubscribe notes."
+        ),
+    )
     can_child_enroll = graphene.Boolean(child_id=graphene.ID(required=True))
+    enrolment_denied_reason = EnrolmentDeniedReasonEnum(
+        child_id=graphene.ID(required=True),
+        description=ENROLMENT_DENIED_REASON_DESCRIPTION,
+    )
 
     class Meta:
         model = EventGroup
@@ -384,12 +530,25 @@ class EventGroupNode(DjangoObjectType):
         return self.translations.order_by("language_code")
 
     def resolve_can_child_enroll(self: EventGroup, info, **kwargs) -> Optional[bool]:
-        child_id = get_node_id_from_global_id(kwargs["child_id"], "ChildNode")
-        try:
-            child = Child.objects.user_can_view(info.context.user).get(id=child_id)
-        except Child.DoesNotExist as e:
-            raise ObjectDoesNotExistError(e)
+        child = ChildRequestCache.get_or_fetch(info, kwargs["child_id"])
         return self.can_child_enroll(child)
+
+    def resolve_enrolment_denied_reason(self: EventGroup, info, **kwargs):
+        child = ChildRequestCache.get_or_fetch(info, kwargs["child_id"])
+        return self.get_enrolment_denied_reason(child)
+
+    def resolve_invitation_message(
+        self: EventGroup,
+        info,
+        format=InvitationMessageFormat.TEXT.value,
+        **kwargs,
+    ) -> Optional[str]:
+        message_format = InvitationMessageFormat(
+            getattr(format, "value", format) or InvitationMessageFormat.TEXT.value
+        )
+        return EventAPIService.get_invitation_message(
+            self, message_format=message_format
+        )
 
 
 class EventOrEventGroupUnion(graphene.Union):
@@ -431,10 +590,12 @@ class OccurrenceTicketSystem(graphene.Interface):
 
 
 class ExternalOccurrenceTicketSystem(ObjectType):
-    url = graphene.String(required=True)
+    url = graphene.String(description=TICKET_SYSTEM_URL_DESCRIPTION)
 
-    def resolve_url(self, info, **kwargs):
-        return self.ticket_system_url
+    def resolve_url(self: Occurrence, info, **kwargs):
+        return EventAPIService.get_visible_ticket_system_url(
+            self.event, self.ticket_system_url, info.context.user
+        )
 
 
 class TicketmasterOccurrenceTicketSystem(ExternalOccurrenceTicketSystem):
@@ -459,9 +620,62 @@ class InternalOccurrenceTicketSystem(ObjectType):
 
 class OccurrenceNode(DjangoObjectType):
     remaining_capacity = graphene.Int()
-    occurrence_language = LanguageEnum(required=True)
     enrolment_count = graphene.Int(required=True)
     attended_enrolment_count = graphene.Int(required=True)
+    handled_enrolment_count = graphene.Int(
+        required=True,
+        description=(
+            "Number of enrolments whose attendance has been handled "
+            "(marked arrived or absent)."
+        ),
+    )
+    attended_count_override = graphene.Int(
+        description=(
+            "Read-only total (children + adults) of the manual arrival override, or "
+            "null when no override is set. When set, reports and Admin UI use it "
+            "instead of calculatedAttendedSeats."
+        ),
+    )
+    attended_children_count_override = graphene.Int(
+        description=(
+            "Manual override for arrived children. Set together with "
+            "attendedAdultsCountOverride, or both null."
+        ),
+    )
+    attended_adults_count_override = graphene.Int(
+        description=(
+            "Manual override for arrived adults. Set together with "
+            "attendedChildrenCountOverride, or both null."
+        ),
+    )
+    attended_seats = graphene.Int(
+        required=True,
+        description=(
+            "Effective arrived physical seats (children and adults), using "
+            "the arrival count override (attendedCountOverride) when set."
+        ),
+    )
+    calculated_attended_seats = graphene.Int(
+        required=True,
+        description=(
+            "Sum of arrived physical seats calculated from enrolments, ignoring "
+            "the arrival count override."
+        ),
+    )
+    pending_arrival_seats = graphene.Int(
+        required=True,
+        description=(
+            "Booked physical seats belonging to enrolled tickets not yet marked "
+            "arrived or absent."
+        ),
+    )
+    remaining_empty_seats = graphene.Int(
+        description=(
+            "Total physical seats currently unoccupied in the occurrence "
+            "(capacity minus attendedSeats), or null if capacity is unset."
+        ),
+    )
+    seat_count = graphene.Int(required=True)
     free_spot_notification_subscription_count = graphene.Int(required=True)
     capacity = graphene.Int()
     child_has_free_spot_notification_subscription = graphene.Boolean(
@@ -474,6 +688,8 @@ class OccurrenceNode(DjangoObjectType):
             "moved to EventNode.ticketSystem."
         ),
     )
+    accessibilities = graphene.List(graphene.NonNull(AccessibilityNode), required=True)
+    languages = graphene.List(graphene.NonNull(LanguageNode), required=True)
 
     @classmethod
     @login_required
@@ -483,8 +699,7 @@ class OccurrenceNode(DjangoObjectType):
         return (
             queryset.user_can_view(info.context.user)
             .with_end_time()
-            .with_enrolment_count()
-            .with_attended_enrolment_count()
+            .with_doorway_metrics()
             .with_free_spot_notification_subscription_count()
             .order_by("time")
             .select_related("event", "event__project", "venue", "venue__project")
@@ -493,7 +708,17 @@ class OccurrenceNode(DjangoObjectType):
                     "venue__translations",
                     queryset=VenueTranslation.objects.order_by("language_code"),
                     to_attr="prefetched_translations",
-                )
+                ),
+                Prefetch(
+                    "accessibilities",
+                    queryset=AccessibilityNode.get_queryset(
+                        Accessibility.objects.all(), info
+                    ),
+                ),
+                Prefetch(
+                    "languages",
+                    queryset=LanguageNode.get_queryset(Language.objects.all(), info),
+                ),
             )
         )
 
@@ -509,15 +734,60 @@ class OccurrenceNode(DjangoObjectType):
         return self.get_enrolment_count()
 
     def resolve_attended_enrolment_count(self, info, **kwargs):
-        check_can_user_administer(self, info.context.user)
+        OccurrenceAPIService.check_can_user_administer(self, info)
         return self.get_attended_enrolment_count()
 
+    def resolve_handled_enrolment_count(self, info, **kwargs):
+        OccurrenceAPIService.check_can_user_administer(self, info)
+        return self.get_handled_enrolment_count()
+
+    @staticmethod
+    def _resolve_override_field(occurrence, info, field_name: str):
+        OccurrenceAPIService.check_can_user_administer(occurrence, info)
+        if occurrence.event.is_external_ticket_system_event:
+            return None
+        return getattr(occurrence, field_name)
+
+    def resolve_attended_count_override(self, info, **kwargs):
+        return OccurrenceNode._resolve_override_field(
+            self, info, "attended_count_override"
+        )
+
+    def resolve_attended_children_count_override(self, info, **kwargs):
+        return OccurrenceNode._resolve_override_field(
+            self, info, "attended_children_count_override"
+        )
+
+    def resolve_attended_adults_count_override(self, info, **kwargs):
+        return OccurrenceNode._resolve_override_field(
+            self, info, "attended_adults_count_override"
+        )
+
+    def resolve_attended_seats(self, info, **kwargs):
+        OccurrenceAPIService.check_can_user_administer(self, info)
+        return self.get_attended_seats()
+
+    def resolve_calculated_attended_seats(self, info, **kwargs):
+        OccurrenceAPIService.check_can_user_administer(self, info)
+        return self.get_calculated_attended_seats()
+
+    def resolve_pending_arrival_seats(self, info, **kwargs):
+        OccurrenceAPIService.check_can_user_administer(self, info)
+        return self.get_pending_arrival_seats()
+
+    def resolve_remaining_empty_seats(self, info, **kwargs):
+        OccurrenceAPIService.check_can_user_administer(self, info)
+        return self.get_remaining_empty_seats()
+
     def resolve_free_spot_notification_subscription_count(self, info, **kwargs):
-        check_can_user_administer(self, info.context.user)
+        OccurrenceAPIService.check_can_user_administer(self, info)
         return self.get_free_spot_notification_subscription_count()
 
     def resolve_capacity(self, info, **kwargs):
         return self.get_capacity()
+
+    def resolve_seat_count(self, info, **kwargs):
+        return self.get_reserved_seats()
 
     def resolve_child_has_free_spot_notification_subscription(self, info, **kwargs):
         child_id = get_node_id_from_global_id(kwargs["child_id"], "ChildNode")
@@ -538,6 +808,46 @@ class OccurrenceNode(DjangoObjectType):
         # Occurrence object is needed for resolving OccurrenceTicketSystem fields
         return self
 
+    def resolve_accessibilities(self, info, **kwargs):
+        prefetch_related_objects(
+            [self],
+            Prefetch(
+                "accessibilities",
+                queryset=AccessibilityNode.get_queryset(
+                    Accessibility.objects.all(), info
+                ),
+            ),
+        )
+        return self.accessibilities.all()
+
+    def resolve_languages(self, info, **kwargs):
+        prefetch_related_objects(
+            [self],
+            Prefetch(
+                "languages",
+                queryset=LanguageNode.get_queryset(Language.objects.all(), info),
+            ),
+        )
+        return self.languages.all()
+
+    @bypass_get_queryset
+    def resolve_venue(self, info, **kwargs):
+        """
+        Bypass VenueNode.get_queryset to avoid N+1 queries.
+
+        By default in graphene-django, if a related DjangoObjectType overrides
+        `get_queryset()` (as VenueNode does), graphene-django wraps the relation
+        resolver in a helper that calls `VenueNode.get_node(info, pk)`. This
+        forces a fresh SQL query for every single occurrence in the list,
+        ignoring any `.select_related("venue")` on the parent queryset.
+
+        The `@bypass_get_queryset` decorator (from `graphene_django.utils`)
+        sets `_bypass_get_queryset = True` on this resolver. Graphene-django's
+        field converter checks this flag and skips the wrapping query, allowing
+        Django ORM's already-joined `self.venue` to be returned directly.
+        """
+        return self.venue
+
     class Meta:
         model = Occurrence
         interfaces = (relay.Node,)
@@ -550,26 +860,74 @@ class OccurrenceNode(DjangoObjectType):
             "event",
             "venue",
             "children",
-            "occurrence_language",
             "enrolments",
             "capacity",
             "capacity_override",
             "remaining_capacity",
             "enrolment_count",
+            "seat_count",
             "free_spot_notification_subscriptions",
             "child_has_free_spot_notification_subscription",
             "ticket_system",
+            "accessibilities",
+            "languages",
         )
 
 
 @auditlog_access
 class EnrolmentNode(DjangoObjectType):
     reference_id = graphene.String(description="An unique encoded reference id")
+    attended = graphene.Boolean(
+        description=(
+            "Indicates whether the ticket has been handled and someone with the ticket "
+            "has attended: true if handled and at least one participant attended, "
+            "false if handled and no one attended, or null if not yet handled."
+        )
+    )
+    total_seats = graphene.Int(
+        required=True,
+        description=(
+            "Total physical seats reserved by this enrolment "
+            "(2 + extraChildrenCount + extraGuardiansCount)."
+        ),
+    )
+    booked_children_count = graphene.Int(
+        required=True,
+        description=(
+            "Read-only number of children booked on this enrolment "
+            "(1 + extraChildrenCount)."
+        ),
+    )
+    booked_guardians_count = graphene.Int(
+        required=True,
+        description=(
+            "Read-only number of adults/guardians booked on this enrolment "
+            "(1 + extraGuardiansCount)."
+        ),
+    )
+    arrived_seats = graphene.Int(
+        required=True,
+        description=(
+            "Total arrived physical seats recorded for this enrolment "
+            "(arrivedChildrenCount + arrivedGuardiansCount, or totalSeats fallback "
+            "if attended=True without explicit counts)."
+        ),
+    )
 
     class Meta:
         model = Enrolment
         interfaces = (relay.Node,)
-        fields = ("occurrence", "child", "attended", "created_at", "updated_at")
+        fields = (
+            "occurrence",
+            "child",
+            "attended",
+            "arrived_children_count",
+            "arrived_guardians_count",
+            "extra_children_count",
+            "extra_guardians_count",
+            "created_at",
+            "updated_at",
+        )
 
     @classmethod
     @login_required
@@ -578,6 +936,18 @@ class EnrolmentNode(DjangoObjectType):
 
     def resolve_reference_id(self, info, **kwargs):
         return self.reference_id
+
+    def resolve_total_seats(self, info, **kwargs):
+        return self.total_seats
+
+    def resolve_booked_children_count(self, info, **kwargs):
+        return self.booked_children_count
+
+    def resolve_booked_guardians_count(self, info, **kwargs):
+        return self.booked_guardians_count
+
+    def resolve_arrived_seats(self, info, **kwargs):
+        return self.arrived_seats
 
 
 @auditlog_access
@@ -590,10 +960,12 @@ class ExternalTicketSystemEnrolmentNode(DjangoObjectType):
     @classmethod
     @login_required
     def get_queryset(cls, queryset, info):
-        return queryset.filter(
-            Q(child__guardians__user=info.context.user)
-            | Q(child__project__in=info.context.user.administered_projects)
-        ).distinct()
+        user = info.context.user
+        guardian_q = Q(child__guardians__user=user)
+        admin_q = Q(child__project__in=user.administered_projects)
+        if not user.is_system_administrator:
+            admin_q &= Q(event__organisation__in=user.organisations.all())
+        return queryset.filter(guardian_q | admin_q).distinct()
 
     def resolve_created_at(self, info):
         return self.assigned_at
@@ -659,21 +1031,61 @@ class InternalOrTicketSystemEnrolmentConnection(Connection):
         node = InternalOrTicketSystemEnrolmentUnion
 
 
+# In KK-1224, `verifyTicket` and `updateTicketAttended` were left accessible without
+# authentication so doorway QR scanners can verify tickets via their secret referenceId.
+# All fields on `OccurrenceArrivalStatusNode` are marked deprecated to document that
+# occurrence-wide arrival totals should eventually move behind authenticated endpoints.
+OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON = (
+    "This field exposes potentially sensitive data "
+    "and will be removed in a future release. "
+    "Consider using a more secure method to access this information."
+)
+
+
 class OccurrenceArrivalStatusNode(ObjectType):
     enrolment_count = graphene.Int(
         required=True,
         description="**DEPRECATED:** Total number of enrolments for this occurrence.",
-        deprecation_reason="This field exposes potentially sensitive data "
-        "and will be removed in a future release. "
-        "Consider using a more secure method to access this information.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
     )
     attended_enrolment_count = graphene.Int(
         required=True,
         description="**DEPRECATED:**  Number of enrolments marked as attended "
         "for this occurrence.",
-        deprecation_reason="This field exposes potentially sensitive data "
-        "and will be removed in a future release. "
-        "Consider using a more secure method to access this information.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    handled_enrolment_count = graphene.Int(
+        required=True,
+        description="**DEPRECATED:** Number of enrolments whose attendance has been "
+        "processed (arrived or absent) for this occurrence.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    attended_seats = graphene.Int(
+        required=True,
+        description="**DEPRECATED:** Effective count of arrived physical seats "
+        "(using the arrival count override when set) for this occurrence.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    reserved_seats = graphene.Int(
+        required=True,
+        description="**DEPRECATED:** Total reserved physical seats "
+        "for this occurrence.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    capacity = graphene.Int(
+        description="**DEPRECATED:** Total physical seat capacity for this occurrence.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    pending_arrival_seats = graphene.Int(
+        required=True,
+        description="**DEPRECATED:** Booked physical seats belonging to enrolled "
+        "tickets whose attendance has not been processed yet.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
+    )
+    remaining_empty_seats = graphene.Int(
+        description="**DEPRECATED:** Total physical seats currently unoccupied in "
+        "this occurrence (capacity minus arrived seats), or null if capacity is unset.",
+        deprecation_reason=OCCURRENCE_ARRIVAL_STATUS_FIELD_DEPRECATION_REASON,
     )
 
 
@@ -686,9 +1098,26 @@ class TicketVerificationNode(ObjectType):
     validity = graphene.Boolean(required=True)
     attended = graphene.Boolean(
         description=(
-            "Indicates whether the ticket holder has arrived. "
-            "If null, the status is unset."
+            "Indicates whether the ticket has been handled and someone with the ticket "
+            "has attended: true if handled and at least one participant attended, "
+            "false if handled and no one attended, or null if not yet handled."
         )
+    )
+    booked_children_count = graphene.Int(
+        required=True,
+        description="Read-only number of children booked on this ticket.",
+    )
+    booked_guardians_count = graphene.Int(
+        required=True,
+        description="Read-only number of adults/guardians booked on this ticket.",
+    )
+    arrived_children_count = graphene.Int(
+        description="Number of arrived children recorded for this ticket, "
+        "or null if unset.",
+    )
+    arrived_guardians_count = graphene.Int(
+        description="Number of arrived adults/guardians recorded for this ticket, "
+        "or null if unset.",
     )
 
     # Occurrence arrival status should not be public information.
@@ -710,6 +1139,46 @@ class TicketVerificationNode(ObjectType):
     )
 
 
+def _build_ticket_verification_node(
+    enrolment: Enrolment, validity: bool
+) -> TicketVerificationNode:
+    """Build a TicketVerificationNode with arrival summary for a verified ticket."""
+    occurrence_qs = Occurrence.objects.select_related(
+        "event", "venue"
+    ).prefetch_related("event__translations", "venue__translations")
+    if validity:
+        occurrence_qs = occurrence_qs.with_doorway_metrics(
+            include_remaining_capacity=False
+        )
+    occurrence = occurrence_qs.get(pk=enrolment.occurrence_id)
+    occurrence_arrival_status = (
+        OccurrenceArrivalStatusNode(
+            enrolment_count=occurrence.get_enrolment_count(),
+            attended_enrolment_count=occurrence.get_attended_enrolment_count(),
+            handled_enrolment_count=occurrence.get_handled_enrolment_count(),
+            attended_seats=occurrence.get_attended_seats(),
+            reserved_seats=occurrence.get_reserved_seats(),
+            capacity=occurrence.get_capacity(),
+            pending_arrival_seats=occurrence.get_pending_arrival_seats(),
+            remaining_empty_seats=occurrence.get_remaining_empty_seats(),
+        )
+        if validity
+        else None
+    )
+    return TicketVerificationNode(
+        event_name=occurrence.event.name,
+        occurrence_time=occurrence.time,
+        venue_name=occurrence.venue.name,
+        validity=validity,
+        attended=enrolment.attended,
+        booked_children_count=enrolment.booked_children_count,
+        booked_guardians_count=enrolment.booked_guardians_count,
+        arrived_children_count=enrolment.arrived_children_count,
+        arrived_guardians_count=enrolment.arrived_guardians_count,
+        occurrence_arrival_status=occurrence_arrival_status,
+    )
+
+
 class EventTranslationsInput(graphene.InputObjectType):
     name = graphene.String()
     short_description = graphene.String()
@@ -722,12 +1191,14 @@ class AddEventTicketSystemInput(graphene.InputObjectType):
     type = TicketSystem(required=True)
     # Keep this optional until Kukkuu admin supports the field.
     url = graphene.String()
-    end_time = graphene.String()
+    # Note: end_time is deprecated in favor of external event occurrences.
+    end_time = graphene.String(deprecation_reason=EVENT_END_TIME_DEPRECATION_REASON)
 
 
 class UpdateEventTicketSystemInput(graphene.InputObjectType):
     url = graphene.String()
-    end_time = graphene.String()
+    # Note: end_time is deprecated in favor of external event occurrences.
+    end_time = graphene.String(deprecation_reason=EVENT_END_TIME_DEPRECATION_REASON)
 
 
 class ImportTicketSystemPasswordsMutation(graphene.relay.ClientIDMutation):
@@ -861,24 +1332,35 @@ class AssignTicketSystemPasswordMutation(graphene.relay.ClientIDMutation):
         except PasswordAlreadyAssignedError as e:
             raise TicketSystemPasswordAlreadyAssignedError(str(e))
 
+        ChildRequestCache.invalidate(info, child.id)
+
         return AssignTicketSystemPasswordMutation(
             event=event, child=child, password=password.value
         )
 
 
+class EventInputMixin:
+    translations = graphene.List(EventTranslationsInput)
+    duration = graphene.Int()
+    participants_per_invite = EventParticipantsPerInvite(required=True)
+    capacity_per_occurrence = graphene.Int(
+        description="Required for internal ticket system events."
+    )
+    image = Upload()
+    project_id = graphene.GlobalID()
+    organisation_id = graphene.GlobalID()
+    event_group_id = graphene.GlobalID(required=False)
+    ready_for_event_group_publishing = graphene.Boolean()
+    ticket_system = AddEventTicketSystemInput()
+
+
 class AddEventMutation(graphene.relay.ClientIDMutation):
-    class Input:
-        translations = graphene.List(EventTranslationsInput)
-        duration = graphene.Int()
-        participants_per_invite = EventParticipantsPerInvite(required=True)
-        capacity_per_occurrence = graphene.Int(
-            description="Required for internal ticket system events."
+    class Input(EventInputMixin):
+        theme_path_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            required=True,
+            description="At least one theme path is required.",
         )
-        image = Upload()
-        project_id = graphene.GlobalID()
-        event_group_id = graphene.GlobalID(required=False)
-        ready_for_event_group_publishing = graphene.Boolean()
-        ticket_system = AddEventTicketSystemInput()
 
     event = graphene.Field(EventNode)
 
@@ -887,53 +1369,32 @@ class AddEventMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        original_kwargs = deepcopy(kwargs)
+        return AddEventMutation(event=EventAPIService.create_event(info, kwargs))
 
-        project = get_obj_if_user_can_administer(
-            info, kwargs.pop("project_id"), Project
-        )
-        kwargs["project_id"] = project.pk
-        if "event_group_id" in kwargs and kwargs["event_group_id"]:
-            kwargs["event_group_id"] = get_obj_if_user_can_administer(
-                info, kwargs.get("event_group_id"), EventGroup
-            ).pk
-        elif not project.single_events_allowed:
-            raise SingleEventsDisallowedError(
-                f"Single events are disallowed in project {project}."
-            )
 
-        if ticket_system := kwargs.pop("ticket_system", None):
-            kwargs.update(
-                {
-                    "ticket_system": ticket_system.get("type"),
-                    "ticket_system_url": ticket_system.get(
-                        "url",
-                        # Temporary value for Kukkuu admin UI compatibility until event
-                        # URLs are implemented.
-                        "https://example.com",
-                    ),
-                    "ticket_system_end_time": ticket_system.get("end_time"),
-                }
-            )
-
-        event = Event.objects.create_translatable_object(**kwargs)
-
-        try:
-            event.clean()
-        except ValidationError as e:
-            raise DataValidationError(str(e))
-
-        logger.info(
-            f"user {info.context.user.uuid} added event {event} "
-            f"with data {original_kwargs}"
+class CopyEventMutation(graphene.relay.ClientIDMutation):
+    class Input(EventInputMixin):
+        source_event_id = graphene.GlobalID(required=True)
+        theme_path_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            description="Omit to copy the source event's theme paths. "
+            "If given, at least one theme path is required. "
+            "The resulting theme paths must not be empty.",
         )
 
-        # The event object must contain objects as its properties where needed, and
-        # this is probably the easiest way to achieve that. Without this for example
-        # event.ticketSystemEndTime would be a string instead of a datetime object.
-        event.refresh_from_db()
+    event = graphene.Field(EventNode)
 
-        return AddEventMutation(event=event)
+    @classmethod
+    @project_user_required
+    @transaction.atomic
+    @map_enums_to_values_in_kwargs
+    def mutate_and_get_payload(cls, root, info, **kwargs):
+        source = get_obj_if_user_can_administer(
+            info, kwargs.pop("source_event_id"), Event
+        )
+        return CopyEventMutation(
+            event=EventAPIService.create_event(info, kwargs, source_event=source)
+        )
 
 
 class UpdateEventMutation(graphene.relay.ClientIDMutation):
@@ -945,9 +1406,15 @@ class UpdateEventMutation(graphene.relay.ClientIDMutation):
         image = Upload()
         translations = graphene.List(EventTranslationsInput)
         project_id = graphene.GlobalID(required=False)
+        organisation_id = graphene.GlobalID(required=False)
         event_group_id = graphene.GlobalID(required=False)
         ready_for_event_group_publishing = graphene.Boolean()
         ticket_system = UpdateEventTicketSystemInput()
+        theme_path_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            description="Omit to keep the current theme paths. "
+            "If given, at least one theme path is required.",
+        )
 
     event = graphene.Field(EventNode)
 
@@ -956,46 +1423,7 @@ class UpdateEventMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        original_kwargs = deepcopy(kwargs)
-
-        project_global_id = kwargs.pop("project_id", None)
-        if project_global_id:
-            kwargs["project_id"] = get_obj_if_user_can_administer(
-                info, project_global_id, Project
-            ).pk
-
-        event_group_global_id = kwargs.pop("event_group_id", None)
-        if event_group_global_id:
-            kwargs["event_group_id"] = get_obj_if_user_can_administer(
-                info, event_group_global_id, EventGroup
-            ).pk
-
-        event = get_obj_if_user_can_administer(info, kwargs.pop("id"), Event)
-
-        if ticket_system := kwargs.pop("ticket_system", None):
-            if "url" in ticket_system:
-                kwargs["ticket_system_url"] = ticket_system.get("url", "")
-            if "end_time" in ticket_system:
-                kwargs["ticket_system_end_time"] = ticket_system.get("end_time")
-
-        update_object_with_translations(event, kwargs)
-
-        try:
-            event.clean()
-        except ValidationError as e:
-            raise DataValidationError(str(e))
-
-        logger.info(
-            f"user {info.context.user.uuid} updated event {event} "
-            f"with data {original_kwargs}"
-        )
-
-        # The event object must contain objects as its properties where needed, and
-        # this is probably the easiest way to achieve that. Without this for example
-        # event.ticketSystemEndTime would be a string instead of a datetime object.
-        event.refresh_from_db()
-
-        return UpdateEventMutation(event=event)
+        return UpdateEventMutation(event=EventAPIService.update_event(info, kwargs))
 
 
 class DeleteEventMutation(graphene.relay.ClientIDMutation):
@@ -1019,6 +1447,12 @@ class EnrolOccurrenceMutation(graphene.relay.ClientIDMutation):
     class Input:
         occurrence_id = graphene.GlobalID(description="Occurrence id of event")
         child_id = graphene.GlobalID(description="Guardian's child id")
+        extra_children_count = graphene.Int(
+            default_value=0, description="Count of extra children in enrolment"
+        )
+        extra_guardians_count = graphene.Int(
+            default_value=0, description="Count of extra guardians in enrolment"
+        )
 
     enrolment = graphene.Field(EnrolmentNode)
 
@@ -1029,17 +1463,44 @@ class EnrolOccurrenceMutation(graphene.relay.ClientIDMutation):
     def mutate_and_get_payload(cls, root, info, **kwargs):
         occurrence_id = from_global_id(kwargs["occurrence_id"])[1]
         child_id = from_global_id(kwargs["child_id"])[1]
+        extra_children_count = kwargs.get("extra_children_count", 0) or 0
+        extra_guardians_count = kwargs.get("extra_guardians_count", 0) or 0
         user = info.context.user
         try:
-            occurrence = Occurrence.objects.get(pk=occurrence_id)
+            occurrence = (
+                Occurrence.objects.select_for_update(of=("self",))
+                .select_related("event", "event__project")
+                .get(pk=occurrence_id)
+            )
         except Occurrence.DoesNotExist as e:
             raise ObjectDoesNotExistError(e)
+
+        if occurrence.event.is_external_ticket_system_event:
+            raise ApiUsageError(
+                _(
+                    "Direct enrolment is not supported for external ticket system "
+                    "events. Use ticket system passwords instead."
+                )
+            )
         try:
             child = Child.objects.user_can_update(user).get(pk=child_id)
         except Child.DoesNotExist as e:
             raise ObjectDoesNotExistError(e)
-        validate_enrolment(child, occurrence)
-        enrolment = Enrolment.objects.create(child=child, occurrence=occurrence)
+
+        validate_extra_participants(
+            occurrence.event, extra_children_count, extra_guardians_count
+        )
+        requested_seats = (
+            MIN_SEATS_PER_ENROLMENT + extra_children_count + extra_guardians_count
+        )
+        validate_enrolment(child, occurrence, requested_seats=requested_seats)
+        enrolment = Enrolment.objects.create(
+            child=child,
+            occurrence=occurrence,
+            extra_children_count=extra_children_count,
+            extra_guardians_count=extra_guardians_count,
+        )
+        ChildRequestCache.invalidate(info, child.id)
 
         logger.info(
             f"user {user.uuid} enrolled child {child.pk} to occurrence {occurrence}"
@@ -1080,6 +1541,7 @@ class UnenrolOccurrenceMutation(graphene.relay.ClientIDMutation):
 
         occurrence = enrolment.occurrence
         enrolment.delete_and_send_notification()
+        ChildRequestCache.invalidate(info, child.id)
 
         logger.info(
             f"user {user.uuid} unenrolled child {child.pk} from occurrence {occurrence}"
@@ -1092,7 +1554,19 @@ class SetEnrolmentAttendanceMutation(graphene.relay.ClientIDMutation):
     class Input:
         enrolment_id = graphene.GlobalID()
         attended = graphene.Boolean(
-            description="This field is required (but it can be null)."
+            description=(
+                "Indicates whether the ticket has been handled and someone with the "
+                "ticket has attended: true if handled and at least one participant "
+                "attended, false if handled and no one attended, or null if not yet "
+                "handled. Optional when arrived counts are given."
+            )
+        )
+        arrived_children_count = graphene.Int(
+            description="Number of arrived children (0 to bookedChildrenCount)."
+        )
+        arrived_guardians_count = graphene.Int(
+            description="Number of arrived adults/guardians "
+            "(0 to bookedGuardiansCount)."
         )
 
     enrolment = graphene.Field(EnrolmentNode)
@@ -1102,19 +1576,34 @@ class SetEnrolmentAttendanceMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        if "attended" not in kwargs:
-            raise DataValidationError('"attended" is required.')
+        has_attended = "attended" in kwargs
+        arrived_children_count = kwargs.get("arrived_children_count")
+        arrived_guardians_count = kwargs.get("arrived_guardians_count")
+        if (
+            not has_attended
+            and arrived_children_count is None
+            and arrived_guardians_count is None
+        ):
+            raise DataValidationError(
+                '"attended" or arrived participant counts are required.'
+            )
 
         enrolment = get_obj_if_user_can_administer(
             info, kwargs["enrolment_id"], Enrolment
         )
 
-        enrolment.attended = kwargs["attended"]
-        enrolment.save()
+        EnrolmentAPIService.apply_arrival(
+            enrolment,
+            attended=kwargs["attended"] if has_attended else UNSET,
+            arrived_children_count=arrived_children_count,
+            arrived_guardians_count=arrived_guardians_count,
+        )
 
         logger.info(
-            f"user {info.context.user.uuid} set enrolment {enrolment} attendance to "
-            f"{kwargs['attended']}"
+            f"user {info.context.user.uuid} updated enrolment {enrolment} arrival to "
+            f"attended={enrolment.attended}, "
+            f"children={enrolment.arrived_children_count}, "
+            f"guardians={enrolment.arrived_guardians_count}"
         )
 
         return SetEnrolmentAttendanceMutation(enrolment=enrolment)
@@ -1129,9 +1618,17 @@ class AddOccurrenceMutation(graphene.relay.ClientIDMutation):
         time = graphene.DateTime(required=True)
         event_id = graphene.GlobalID()
         venue_id = graphene.GlobalID()
-        occurrence_language = LanguageEnum()
+        language_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            required=True,
+            description="Languages of the occurrence. At least one is required.",
+        )
         capacity_override = graphene.Int()
         ticket_system = OccurrenceTicketSystemInput()
+        accessibility_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            description="Accessibilities of the occurrence. Omit for none.",
+        )
 
     occurrence = graphene.Field(OccurrenceNode)
 
@@ -1140,31 +1637,9 @@ class AddOccurrenceMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        original_kwargs = deepcopy(kwargs)
-
-        kwargs["event_id"] = get_obj_if_user_can_administer(
-            info, kwargs["event_id"], Event
-        ).pk
-        kwargs["venue_id"] = get_obj_if_user_can_administer(
-            info, kwargs["venue_id"], Venue
-        ).pk
-
-        ticket_system_url = kwargs.pop("ticket_system", {}).get("url")
-        if ticket_system_url is not None:
-            kwargs["ticket_system_url"] = ticket_system_url
-
-        validate_occurrence_input(kwargs)
-        occurrence = Occurrence.objects.create(**kwargs)
-
-        # needed because enrolment_count is an annotated field
-        occurrence.enrolment_count = 0
-
-        logger.info(
-            f"user {info.context.user.uuid} added occurrence {occurrence} with data "
-            f"{original_kwargs}"
+        return AddOccurrenceMutation(
+            occurrence=OccurrenceAPIService.create_occurrence(info, kwargs)
         )
-
-        return AddOccurrenceMutation(occurrence=occurrence)
 
 
 class UpdateOccurrenceMutation(graphene.relay.ClientIDMutation):
@@ -1173,9 +1648,20 @@ class UpdateOccurrenceMutation(graphene.relay.ClientIDMutation):
         time = graphene.DateTime()
         event_id = graphene.GlobalID(required=False)
         venue_id = graphene.GlobalID(required=False)
-        occurrence_language = LanguageEnum()
+        language_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            description="Omit to keep the current languages. "
+            "If given, replaces them. At least one is required.",
+        )
         capacity_override = graphene.Int()
+        attended_children_count_override = graphene.Int()
+        attended_adults_count_override = graphene.Int()
         ticket_system = OccurrenceTicketSystemInput()
+        accessibility_ids = graphene.List(
+            graphene.NonNull(graphene.ID),
+            description="Omit to keep the current accessibilities. "
+            "If given, replaces them. An empty list removes them all.",
+        )
 
     occurrence = graphene.Field(OccurrenceNode)
 
@@ -1184,41 +1670,9 @@ class UpdateOccurrenceMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        original_kwargs = deepcopy(kwargs)
-        occurrence = get_obj_if_user_can_administer(info, kwargs.pop("id"), Occurrence)
-
-        if kwargs.get("event_id"):
-            kwargs["event_id"] = get_obj_if_user_can_administer(
-                info, kwargs["event_id"], Event
-            ).pk
-
-        if kwargs.get("venue_id"):
-            kwargs["venue_id"] = get_obj_if_user_can_administer(
-                info, kwargs["venue_id"], Venue
-            ).pk
-
-        ticket_system_url = kwargs.pop("ticket_system", {}).get("url")
-        if ticket_system_url is not None:
-            kwargs["ticket_system_url"] = ticket_system_url
-
-        validate_occurrence_input(kwargs, occurrence=occurrence)
-        update_object(occurrence, kwargs)
-
-        try:
-            occurrence.clean()
-        except ValidationError as e:
-            kukkuu_error = get_kukkuu_error_by_code(e.code)
-            if kukkuu_error:
-                raise kukkuu_error(e.message)
-            else:
-                raise
-
-        logger.info(
-            f"user {info.context.user.uuid} updated occurrence {occurrence} "
-            f"of event {occurrence.event} with data {original_kwargs}"
+        return UpdateOccurrenceMutation(
+            occurrence=OccurrenceAPIService.update_occurrence(info, kwargs)
         )
-
-        return UpdateOccurrenceMutation(occurrence=occurrence)
 
 
 class DeleteOccurrenceMutation(graphene.relay.ClientIDMutation):
@@ -1231,11 +1685,18 @@ class DeleteOccurrenceMutation(graphene.relay.ClientIDMutation):
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
         occurrence = get_obj_if_user_can_administer(info, kwargs["id"], Occurrence)
+        if occurrence.event.is_external_ticket_system_event:
+            raise DataValidationError(
+                _("Cannot delete the occurrence of an external ticket system event.")
+            )
         log_text = (
             f"user {info.context.user.uuid} deleted occurrence {occurrence} "
             f"of event {occurrence.event}"
         )
+        enrolled_child_ids = list(occurrence.children.values_list("id", flat=True))
         occurrence.delete()
+        for child_id in enrolled_child_ids:
+            ChildRequestCache.invalidate(info, child_id)
 
         logger.info(log_text)
 
@@ -1245,12 +1706,18 @@ class DeleteOccurrenceMutation(graphene.relay.ClientIDMutation):
 class PublishEventMutation(graphene.relay.ClientIDMutation):
     class Input:
         id = graphene.GlobalID()
+        registration_opens_at = graphene.DateTime(
+            required=True,
+            description=(
+                "The earliest time when children can be registered to the published "
+                "event. Must be now or in the future."
+            ),
+        )
 
     event = graphene.Field(EventNode)
 
     @classmethod
     @project_user_required
-    @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
         event = get_obj_if_user_can_administer(info, kwargs["id"], Event)
@@ -1263,7 +1730,7 @@ class PublishEventMutation(graphene.relay.ClientIDMutation):
             raise EventAlreadyPublishedError("Event is already published")
 
         try:
-            event.publish()
+            event.publish(registration_opens_at=kwargs["registration_opens_at"])
         except ValidationError as e:
             kukkuu_error = get_kukkuu_error_by_code(e.code)
             if kukkuu_error:
@@ -1284,11 +1751,15 @@ class EventGroupTranslationsInput(graphene.InputObjectType):
     language_code = LanguageEnum(required=True)
 
 
+class EventGroupInputMixin:
+    translations = graphene.List(EventGroupTranslationsInput)
+    project_id = graphene.GlobalID()
+    image = Upload()
+
+
 class AddEventGroupMutation(graphene.relay.ClientIDMutation):
-    class Input:
-        translations = graphene.List(EventGroupTranslationsInput)
-        image = Upload()
-        project_id = graphene.GlobalID()
+    class Input(EventGroupInputMixin):
+        pass
 
     event_group = graphene.Field(EventGroupNode)
 
@@ -1297,22 +1768,35 @@ class AddEventGroupMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        user = info.context.user
-
-        project = get_obj_if_user_can_administer(
-            info, kwargs.pop("project_id"), Project
-        )
-        if not user.can_manage_event_groups_in_project(project):
-            raise PermissionDenied()
-
-        kwargs["project_id"] = project.pk
-        event_group = EventGroup.objects.create_translatable_object(**kwargs)
-
-        logger.info(
-            f"user {user.uuid} added event group {event_group} with data {kwargs}"
+        return AddEventGroupMutation(
+            event_group=EventAPIService.create_event_group(info, kwargs)
         )
 
-        return AddEventGroupMutation(event_group=event_group)
+
+class CopyEventGroupMutation(graphene.relay.ClientIDMutation):
+    class Input(EventGroupInputMixin):
+        source_event_group_id = graphene.GlobalID(required=True)
+
+    event_group = graphene.Field(EventGroupNode)
+
+    @classmethod
+    @project_user_required
+    @transaction.atomic
+    @map_enums_to_values_in_kwargs
+    def mutate_and_get_payload(cls, root, info, **kwargs):
+        source = get_obj_if_user_can_administer(
+            info, kwargs.pop("source_event_group_id"), EventGroup
+        )
+        if not info.context.user.can_manage_event_groups_in_project(source.project):
+            raise PermissionDenied(
+                "You do not have permission to copy event groups from this project."
+            )
+
+        return CopyEventGroupMutation(
+            event_group=EventAPIService.create_event_group(
+                info, kwargs, source_event_group=source
+            )
+        )
 
 
 class UpdateEventGroupMutation(graphene.relay.ClientIDMutation):
@@ -1341,7 +1825,10 @@ class UpdateEventGroupMutation(graphene.relay.ClientIDMutation):
         if not user.can_manage_event_groups_in_project(project):
             raise PermissionDenied()
 
-        update_object_with_translations(event_group, kwargs)
+        try:
+            update_object_with_translations(event_group, kwargs)
+        except ValidationError as e:
+            raise DataValidationError(str(e))
 
         logger.info(
             f"user {user.uuid} updated event group {event_group} with data {kwargs}"
@@ -1375,6 +1862,14 @@ class DeleteEventGroupMutation(graphene.relay.ClientIDMutation):
 class PublishEventGroupMutation(graphene.relay.ClientIDMutation):
     class Input:
         id = graphene.GlobalID()
+        registration_opens_at = graphene.DateTime(
+            required=True,
+            description=(
+                "The earliest time when children can be registered to the published "
+                "events. Must be now or in the future. Set only to the unpublished "
+                "events of the group, already published events are left unchanged."
+            ),
+        )
 
     event_group = graphene.Field(EventGroupNode)
 
@@ -1388,12 +1883,9 @@ class PublishEventGroupMutation(graphene.relay.ClientIDMutation):
         if not event_group.can_user_publish(user):
             raise PermissionDenied("No permission to publish the event group.")
 
-        if event_group.is_published() and not event_group.events.unpublished().exists():
-            # Republishing an event group is allowed if new unpublished events exist
-            raise EventGroupAlreadyPublishedError("Event group is already published")
-
         try:
-            event_group.publish()
+            # Republishing an event group is allowed if new unpublished events exist
+            event_group.publish(registration_opens_at=kwargs["registration_opens_at"])
         except ValidationError as e:
             kukkuu_error = get_kukkuu_error_by_code(e.code)
             if kukkuu_error:
@@ -1409,7 +1901,8 @@ class PublishEventGroupMutation(graphene.relay.ClientIDMutation):
 class UpdateTicketAttendedMutation(graphene.relay.ClientIDMutation):
     class Input:
         reference_id = graphene.String(required=True)
-        attended = graphene.Boolean(required=True)
+        arrived_children_count = graphene.Int(required=True)
+        arrived_guardians_count = graphene.Int(required=True)
 
     ticket = graphene.Field(TicketVerificationNode)
 
@@ -1424,40 +1917,38 @@ class UpdateTicketAttendedMutation(graphene.relay.ClientIDMutation):
     # used to track how many person have arrived and how many are still left to come.
     def mutate_and_get_payload(cls, root, info, **kwargs):
         """With a reference id for a ticket,
-        this mutation can change the ticket attended status to True or False.
+        record arrived children and adults counts and update attended status.
         """
-        attended = kwargs.get("attended", True)
         enrolment_reference_id = kwargs.get("reference_id", None)
         enrolment, is_ticket_valid = check_ticket_validity(enrolment_reference_id)
         if not is_ticket_valid:
             raise TicketVerificationError("The ticket was invalid.")
 
-        enrolment.attended = attended
-        enrolment.save()
-
-        occurrence = enrolment.occurrence
+        EnrolmentAPIService.apply_arrival(
+            enrolment,
+            arrived_children_count=kwargs["arrived_children_count"],
+            arrived_guardians_count=kwargs["arrived_guardians_count"],
+        )
 
         return UpdateTicketAttendedMutation(
-            ticket=TicketVerificationNode(
-                event_name=occurrence.event.name,
-                occurrence_time=occurrence.time,
-                venue_name=occurrence.venue.name,
-                validity=is_ticket_valid,
-                attended=enrolment.attended,
-                occurrence_arrival_status=OccurrenceArrivalStatusNode(
-                    enrolment_count=occurrence.get_enrolment_count(),
-                    attended_enrolment_count=occurrence.get_attended_enrolment_count(),
-                ),
-            )
+            ticket=_build_ticket_verification_node(enrolment, is_ticket_valid)
         )
 
 
 class Query:
     events = DjangoFilterConnectionField(EventNode)
+    event_groups = DjangoFilterConnectionField(EventGroupNode)
     events_and_event_groups = graphene.ConnectionField(
         EventOrEventGroupConnection,
         project_id=graphene.ID(),
         upcoming=graphene.Boolean(),
+        admin_only=graphene.Boolean(
+            description=(
+                "When true, return only events the current user can administer "
+                "(scoped by administered projects and, for non-system-administrators, "
+                "assigned organisations)."
+            )
+        ),
     )
     occurrences = DjangoFilterConnectionField(OccurrenceNode)
 
@@ -1482,6 +1973,9 @@ class Query:
             event_qs = event_qs.upcoming()
             event_group_qs = event_group_qs.upcoming()
 
+        if kwargs.get("admin_only", False):
+            event_qs = event_qs.user_can_administer(info.context.user)
+
         return sorted(
             (
                 *EventNode.get_queryset(event_qs, info),
@@ -1495,22 +1989,12 @@ class Query:
     def resolve_verify_ticket(_parent, _info, **kwargs):
         enrolment_reference_id = kwargs.get("reference_id", None)
         enrolment, ticket_validity = check_ticket_validity(enrolment_reference_id)
-        occurrence = enrolment.occurrence
-        return TicketVerificationNode(
-            event_name=occurrence.event.name,
-            occurrence_time=occurrence.time,
-            venue_name=occurrence.venue.name,
-            validity=ticket_validity,
-            attended=enrolment.attended,
-            occurrence_arrival_status=OccurrenceArrivalStatusNode(
-                enrolment_count=occurrence.get_enrolment_count(),
-                attended_enrolment_count=occurrence.get_attended_enrolment_count(),
-            ),
-        )
+        return _build_ticket_verification_node(enrolment, ticket_validity)
 
 
 class Mutation:
     add_event = AddEventMutation.Field()
+    copy_event = CopyEventMutation.Field()
     update_event = UpdateEventMutation.Field()
     delete_event = DeleteEventMutation.Field()
     publish_event = PublishEventMutation.Field()
@@ -1523,6 +2007,7 @@ class Mutation:
     set_enrolment_attendance = SetEnrolmentAttendanceMutation.Field()
 
     add_event_group = AddEventGroupMutation.Field()
+    copy_event_group = CopyEventGroupMutation.Field()
     update_event_group = UpdateEventGroupMutation.Field()
     delete_event_group = DeleteEventGroupMutation.Field()
     publish_event_group = PublishEventGroupMutation.Field()

@@ -1,18 +1,95 @@
 from auditlog_extra.mixins import AuditlogAdminViewAccessLogMixin
+from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
-from django.contrib.admin.widgets import FilteredSelectMultiple
+from django.contrib.admin import helpers
+from django.contrib.admin.utils import model_format_dict, quote
+from django.contrib.admin.widgets import AdminSplitDateTime, FilteredSelectMultiple
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms import BaseInlineFormSet, ModelMultipleChoiceField
+from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from parler.admin import TranslatableAdmin
 from parler.forms import TranslatableModelForm
 
+from events.services import (
+    sync_external_event_occurrence,
+    sync_external_occurrence_to_event,
+    validate_event_group_and_events_project_match,
+    validate_registration_opens_at,
+)
 from events.ticket_service import check_ticket_validity
+from languages.forms import OccurrenceLanguageInlineForm
 from subscriptions.models import FreeSpotNotificationSubscription
+from venues.models import Venue
 
-from .models import Enrolment, Event, EventGroup, Occurrence, TicketSystemPassword
+from .models import (
+    Enrolment,
+    Event,
+    EventGroup,
+    EventThemePath,
+    Occurrence,
+    OccurrenceAccessibility,
+    OccurrenceLanguage,
+    TicketSystemPassword,
+)
+
+
+class RegistrationOpensAtForm(forms.Form):
+    registration_opens_at = forms.SplitDateTimeField(
+        label=_("registration opens at"), widget=AdminSplitDateTime()
+    )
+
+    def clean_registration_opens_at(self):
+        registration_opens_at = self.cleaned_data["registration_opens_at"]
+        validate_registration_opens_at(registration_opens_at)
+        return registration_opens_at
+
+
+class PublishActionMixin:
+    """
+    Provide a "publish" admin action, which asks for the registration opening time
+    on an intermediate page and passes it to the selected objects' publish().
+    """
+
+    publish_help_text = ""  # Should be overridden by the using admin class
+
+    @admin.action(description=_("Publish selected %(verbose_name_plural)s"))
+    def publish(self, request, queryset) -> TemplateResponse | None:
+        is_apply = "apply" in request.POST
+        form = RegistrationOpensAtForm(request.POST if is_apply else None)
+        if not form.is_valid():
+            return TemplateResponse(
+                request,
+                "admin/events/publish_with_registration_opens_at.html",
+                {
+                    **self.admin_site.each_context(request),
+                    "title": _("Publish selected %(verbose_name_plural)s")
+                    % model_format_dict(self.opts),
+                    "opts": self.opts,
+                    "queryset": queryset,
+                    "form": form,
+                    "help_text": self.publish_help_text,
+                    "media": self.media + form.media,
+                    "action_checkbox_name": helpers.ACTION_CHECKBOX_NAME,
+                },
+            )
+
+        success_count = 0
+        for obj in queryset:
+            try:
+                obj.publish(
+                    registration_opens_at=form.cleaned_data["registration_opens_at"]
+                )
+                success_count += 1
+            except ValidationError as e:
+                self.message_user(request, f"{obj}: {e.message}", level=messages.ERROR)
+        if success_count:
+            self.message_user(request, _("%s successfully published.") % success_count)
+        return None
 
 
 class BaseBooleanListFilter(admin.SimpleListFilter):
@@ -50,16 +127,133 @@ class OccurrenceIsUpcomingFilter(BaseBooleanListFilter):
 class OccurrencesInline(admin.StackedInline):
     model = Occurrence
     extra = 0
+    show_change_link = True
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "venue":
+            kwargs["queryset"] = Venue.objects.filter(is_system=False)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def get_readonly_fields(self, request, obj=None):
+        readonly = list(super().get_readonly_fields(request, obj))
+        if getattr(obj, "is_external_ticket_system_event", False):
+            if "venue" not in readonly:
+                readonly.append("venue")
+        return tuple(readonly)
+
+    def has_add_permission(self, request, obj=None):
+        """
+        Disabled because the inline has no languages field. Use OccurrenceAdmin to add.
+        """
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        if getattr(obj, "is_external_ticket_system_event", False):
+            return False
+        return super().has_delete_permission(request, obj)
+
+
+class ThroughModelTabularInline(admin.TabularInline):
+    """Inline for an explicit many-to-many through model.
+
+    Django checks the permissions of the through model, for example
+    change_eventthemepath. Those currently cannot be assigned in the
+    Django admin's user and group pages (see users.admin.PermissionFilterMixin),
+    which offer only project and report permissions. So staff who may
+    change the parent object could not edit its through rows. The
+    permissions of the parent model are checked instead.
+    """
+
+    def get_parent_admin(self):
+        return self.admin_site.get_model_admin(self.parent_model)
+
+    def has_view_permission(self, request, obj=None):
+        return self.get_parent_admin().has_view_permission(request, obj)
+
+    def has_add_permission(self, request, obj=None):
+        parent_admin = self.get_parent_admin()
+        if obj is None:
+            return parent_admin.has_add_permission(request)
+        return parent_admin.has_change_permission(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        return self.get_parent_admin().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return self.get_parent_admin().has_change_permission(request, obj)
+
+
+class EventThemePathInline(ThroughModelTabularInline):
+    model = EventThemePath
+    extra = 0
+    autocomplete_fields = ("theme_path",)
+    raw_id_fields = ("theme_path",)
+
+    def get_queryset(self, request):
+        # The row labels (EventThemePath.__str__) use the event and the theme path
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("event", "event__project", "theme_path")
+            .prefetch_related("theme_path__translations")
+        )
+
+
+class OccurrenceAccessibilityInline(ThroughModelTabularInline):
+    model = OccurrenceAccessibility
+    extra = 0
+    autocomplete_fields = ("accessibility",)
+    raw_id_fields = ("accessibility",)
+
+    def get_queryset(self, request):
+        # The row labels (OccurrenceAccessibility.__str__) use the occurrence
+        # and the accessibility
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("occurrence", "accessibility")
+            .prefetch_related("accessibility__translations")
+        )
+
+
+class OccurrenceLanguageInlineFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        if all(
+            not form.cleaned_data.get("language") or form.cleaned_data.get("DELETE")
+            for form in self.forms
+        ):
+            raise ValidationError(_("At least one occurrence language is required."))
+
+
+class OccurrenceLanguageInline(ThroughModelTabularInline):
+    model = OccurrenceLanguage
+    form = OccurrenceLanguageInlineForm
+    formset = OccurrenceLanguageInlineFormSet
+    extra = 0
+    min_num = 1
+
+    def get_queryset(self, request):
+        # The row labels (OccurrenceLanguage.__str__) use the occurrence and the
+        # language
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("occurrence", "language")
+            .prefetch_related("language__translations")
+        )
 
 
 @admin.register(Event)
-class EventAdmin(TranslatableAdmin):
+class EventAdmin(PublishActionMixin, TranslatableAdmin):
     list_display = (
         "id",
         "name",
+        "organisation",
         "capacity_per_occurrence",
         "participants_per_invite",
         "published_at",
+        "registration_opens_at",
         "project",
         "created_at",
         "updated_at",
@@ -70,6 +264,7 @@ class EventAdmin(TranslatableAdmin):
         "ticket_system_end_time",
     )
     list_display_links = ("id", "name")
+    autocomplete_fields = ["organisation"]
     fields = (
         "project",
         "name",
@@ -81,35 +276,31 @@ class EventAdmin(TranslatableAdmin):
         "image",
         "image_alt_text",
         "published_at",
+        "registration_opens_at",
         "event_group",
         "ready_for_event_group_publishing",
         "ticket_system",
         "ticket_system_url",
         "ticket_system_end_time",
+        "organisation",
     )
     search_fields = ("translations__name", "event_group__translations__name")
     inlines = [
+        EventThemePathInline,
         OccurrencesInline,
     ]
     actions = ["publish"]
+    publish_help_text = _(
+        "The registration opening time is set to each selected event. Already "
+        "published events are published again, and guardians are notified again."
+    )
     readonly_fields = ("published_at",)
     list_filter = (
         "project",
-        ("event_group", admin.RelatedOnlyFieldListFilter),
+        "organisation",
+        "theme_paths",
         IsPublishedFilter,
     )
-
-    @admin.action(description=_("Publish selected events"))
-    def publish(self, request, queryset):
-        success_count = 0
-        for obj in queryset:
-            try:
-                obj.publish()
-                success_count += 1
-            except ValidationError as e:
-                self.message_user(request, e.message, level=messages.ERROR)
-        if success_count:
-            self.message_user(request, _("%s successfully published.") % success_count)
 
     def get_queryset(self, request):
         return (
@@ -122,6 +313,10 @@ class EventAdmin(TranslatableAdmin):
                 "event_group__project",
             )
         )
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        sync_external_event_occurrence(obj)
 
 
 class EnrolmentsInlineFormSet(BaseInlineFormSet):
@@ -136,6 +331,8 @@ class EnrolmentsInline(admin.TabularInline):
     fields = (
         "child",
         "attended",
+        "arrived_children_count",
+        "arrived_guardians_count",
         "created_at",
         "updated_at",
         "reminder_sent_at",
@@ -161,13 +358,23 @@ class FreeSpotNotificationSubscriptionInline(admin.TabularInline):
 @admin.register(Occurrence)
 class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     enable_list_view_audit_logging = False  # Not needed in list view
+    # Fields that are read-only for occurrences of external ticket system events:
+    # external occurrences always use the global system venue and do not track
+    # internal seat capacity or manual attendance count overrides.
+    EXTERNAL_EVENT_READONLY_FIELDS = (
+        "venue",
+        "capacity_override",
+        "attended_children_count_override",
+        "attended_adults_count_override",
+    )
     list_display = (
         "time",
-        "event",
+        "get_event_link",
         "venue",
         "get_enrolments",
+        "get_attended_seats",
         "get_free_spot_notification_subscriptions",
-        "occurrence_language",
+        "get_languages",
         "ticket_system_url",
         "created_at",
         "updated_at",
@@ -176,11 +383,17 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
         "time",
         "event",
         "venue",
-        "occurrence_language",
         "capacity_override",
+        "attended_children_count_override",
+        "attended_adults_count_override",
         "ticket_system_url",
     )
-    inlines = [EnrolmentsInline, FreeSpotNotificationSubscriptionInline]
+    inlines = [
+        OccurrenceLanguageInline,
+        OccurrenceAccessibilityInline,
+        EnrolmentsInline,
+        FreeSpotNotificationSubscriptionInline,
+    ]
     list_filter = (
         "event__project",
         ("event", admin.RelatedOnlyFieldListFilter),
@@ -191,23 +404,68 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     ordering = ("-time",)
     search_fields = ("event__translations__name",)
 
+    @admin.display(description=_("event"), ordering="event")
+    def get_event_link(self, obj):
+        if not obj.event_id:
+            return "-"
+        url = reverse("admin:events_event_change", args=[quote(obj.event_id)])
+        return format_html('<a href="{}">{}</a>', url, obj.event)
+
     @admin.display(description=_("enrolments"))
     def get_enrolments(self, obj):
-        return f"{obj.get_enrolment_count()} / {obj.get_capacity()}"
+        return f"{obj.get_reserved_seats()} / {obj.get_capacity()}"
+
+    @admin.display(description=_("attended seats"))
+    def get_attended_seats(self, obj):
+        effective = obj.get_attended_seats()
+        if obj.is_attended_count_overridden:
+            calculated = obj.get_calculated_attended_seats()
+            return f"{effective} ({_('calculated')}: {calculated})"
+        return str(effective)
 
     @admin.display(description=_("subscriptions"))
     def get_free_spot_notification_subscriptions(self, obj):
         return obj.free_spot_notification_subscriptions.count()
 
+    @admin.display(description=_("languages"))
+    def get_languages(self, obj):
+        return ", ".join(
+            sorted(language.alpha_3_code for language in obj.languages.all())
+        )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "venue":
+            kwargs["queryset"] = Venue.objects.filter(is_system=False)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def get_readonly_fields(self, request, obj=None):
+        readonly = list(super().get_readonly_fields(request, obj))
+        if obj and obj.event and obj.event.is_external_ticket_system_event:
+            for field in self.EXTERNAL_EVENT_READONLY_FIELDS:
+                if field not in readonly:
+                    readonly.append(field)
+        return tuple(readonly)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj and obj.event and obj.event.is_external_ticket_system_event:
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        sync_external_occurrence_to_event(obj)
+
     def get_queryset(self, request):
         return (
             super()
             .get_queryset(request)
+            .with_reserved_seats()
+            .with_attended_seats()
             .prefetch_related(
                 "event__translations",
                 "venue__translations",
-                "enrolments",
                 "free_spot_notification_subscriptions",
+                "languages",
             )
         )
 
@@ -237,9 +495,22 @@ class EventGroupForm(TranslatableModelForm):
         if self.instance.pk:
             self.fields["events"].initial = self.instance.events.all()
 
+    def clean(self):
+        cleaned_data = super().clean()
+        project = cleaned_data.get("project")
+        events = cleaned_data.get("events")
+        if project and events:
+            try:
+                validate_event_group_and_events_project_match(
+                    self.instance, events=events, project=project
+                )
+            except ValidationError as e:
+                self.add_error("events", e)
+        return cleaned_data
+
 
 @admin.register(EventGroup)
-class EventGroupAdmin(TranslatableAdmin):
+class EventGroupAdmin(PublishActionMixin, TranslatableAdmin):
     list_display = (
         "id",
         "name_with_fallback",
@@ -254,6 +525,12 @@ class EventGroupAdmin(TranslatableAdmin):
     readonly_fields = ("published_at",)
     form = EventGroupForm
     actions = ("publish",)
+    publish_help_text = _(
+        "The registration opening time is set only to the unpublished events of an "
+        "event group, and already published events are left unchanged. "
+        "Republishing an already published event group without unpublished events "
+        "is not allowed."
+    )
     list_filter = ("project", IsPublishedFilter)
     search_fields = ("translations__name", "translations__short_description")
 
@@ -304,17 +581,6 @@ class EventGroupAdmin(TranslatableAdmin):
     def save_model(self, request, obj, form, change):
         obj.save()
         obj.events.set(form.cleaned_data["events"])
-
-    def publish(self, request, queryset):
-        success_count = 0
-        for obj in queryset:
-            try:
-                obj.publish()
-                success_count += 1
-            except ValidationError as e:
-                self.message_user(request, e.message, level=messages.ERROR)
-        if success_count:
-            self.message_user(request, _("%s successfully published.") % success_count)
 
     def get_queryset(self, request):
         return (
@@ -409,6 +675,10 @@ class EnrolmentAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
                     "child",
                     "occurrence",
                     "attended",
+                    "arrived_children_count",
+                    "arrived_guardians_count",
+                    "extra_children_count",
+                    "extra_guardians_count",
                     "created_at",
                     "reminder_sent_at",
                     "feedback_notification_sent_at",

@@ -2,13 +2,15 @@ from django.core.management import BaseCommand
 from django.db import transaction
 from django.utils import translation
 
-from languages.models import Language, LanguageAlreadyExistsError
+from languages.exceptions import LanguageAlreadyExistsError
+from languages.models import Language
+from languages.services import LanguageService
 
 DEFAULT_LANGUAGES_FILE = "data/default_languages.csv"
 
 
 class Command(BaseCommand):
-    help = "Adds languages and language families by their ISO 639-3 or ISO 639-5 alpha-3 codes."  # noqa: E501
+    help = "Adds languages by their ISO 639-3 alpha-3 codes."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -22,7 +24,15 @@ class Command(BaseCommand):
             action="store_true",
             help=(
                 f'Add default languages provided in file "{DEFAULT_LANGUAGES_FILE}" '
-                'and special language "Other".'
+                'and special languages "Other" and "Speechless".'
+            ),
+        )
+        parser.add_argument(
+            "--use-english-fallback",
+            action="store_true",
+            help=(
+                "Use the English name for the names that Unicode CLDR does not have, "
+                "instead of failing."
             ),
         )
         parser.add_argument(
@@ -47,12 +57,7 @@ class Command(BaseCommand):
         if options["default"]:
             with open(DEFAULT_LANGUAGES_FILE, "rt") as f:
                 codes.extend(f.read().split(","))
-
-            try:
-                Language.objects.create_option_other()
-                self.stdout.write('Created special language "Other"')
-            except LanguageAlreadyExistsError:
-                self.stdout.write('Special language "Other" already exists')
+            self._create_special_languages()
 
         if options["codes"] is not None:
             codes.extend(options["codes"].split(","))
@@ -60,12 +65,34 @@ class Command(BaseCommand):
         for code in codes:
             code = code.strip()
             try:
-                language = Language.objects.create_from_language_code(code)
-                self.stdout.write(f"Created {language}")
+                created = LanguageService.create_from_language_code(
+                    code, use_english_fallback=options["use_english_fallback"]
+                )
             except LanguageAlreadyExistsError:
                 language_str = (
                     Language.objects.filter(alpha_3_code=code).first() or code
                 )
                 self.stdout.write(f"{language_str} already exists")
+            else:
+                self.stdout.write(f"Created {created.language}")
+                if created.fallback_language_codes:
+                    fallback_language_codes = ", ".join(created.fallback_language_codes)
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"Used the English name for {code} "
+                            f"in language(s): {fallback_language_codes}"
+                        )
+                    )
 
         self.stdout.write(self.style.SUCCESS("All done!"))
+
+    def _create_special_languages(self):
+        for special_name, create_special_language in (
+            ("Other", LanguageService.create_option_other),
+            ("Speechless", LanguageService.create_option_speechless),
+        ):
+            try:
+                create_special_language()
+                self.stdout.write(f'Created special language "{special_name}"')
+            except LanguageAlreadyExistsError:
+                self.stdout.write(f'Special language "{special_name}" already exists')

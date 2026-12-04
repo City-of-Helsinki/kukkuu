@@ -1,76 +1,75 @@
-import gettext
-
-import pycountry
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, models, transaction
-from django.utils import translation
+from django.db import models
+from django.db.models import ExpressionWrapper, Q
 from django.utils.translation import gettext_lazy as _
-from parler.models import TranslatableModel, TranslatedFields
+from parler.models import TranslatedFields
 
-from common.models import TranslatableQuerySet
-from kukkuu.settings import PARLER_SUPPORTED_LANGUAGE_CODES
+from common.models import TranslatableModel, TranslatableQuerySet
 
-
-class InvalidLanguageCodeError(Exception):
-    pass
-
-
-class LanguageAlreadyExistsError(Exception):
-    pass
+from .consts import (
+    OTHER_LANGUAGE_ALPHA_3_CODE,
+    SPECIAL_LANGUAGE_ALPHA_3_CODES,
+    SPEECHLESS_LANGUAGE_ALPHA_3_CODE,
+)
+from .exceptions import InvalidLanguageCodeError
 
 
 class LanguageQueryset(TranslatableQuerySet):
-    @transaction.atomic
-    def create_from_language_code(self, language_code):
-        pycountry_language = get_pycountry_language(language_code)
+    def get_option_other(self):
+        return self.get(alpha_3_code=OTHER_LANGUAGE_ALPHA_3_CODE)
 
-        with translation.override("en"):
-            try:
-                obj = self.create(
-                    alpha_3_code=pycountry_language.alpha_3,
-                    name=pycountry_language.name,
-                )
-            except IntegrityError as e:
-                raise LanguageAlreadyExistsError(e)
+    def get_option_speechless(self):
+        return self.get(alpha_3_code=SPEECHLESS_LANGUAGE_ALPHA_3_CODE)
 
-        for parler_language in PARLER_SUPPORTED_LANGUAGE_CODES:
-            if parler_language == "en":
-                continue
+    def with_is_special_language(self):
+        """
+        Annotate the queryset with a boolean field `is_special_language`
+        that is True for all ISO 639-3 special type languages i.e. for:
+         - "mis" (Uncoded languages)
+         - "mul" (Multiple languages)
+         - "und" (Undetermined) i.e. "Other language"
+         - "zxx" (No linguistic content) i.e. "Speechless"
+        and otherwise False.
 
-            gettext_translation = gettext.translation(
-                "iso639-3", pycountry.LOCALES_DIR, languages=[parler_language]
+        See https://iso639-3.sil.org/code_tables/639/data
+        """
+        return self.annotate(
+            is_special_language=ExpressionWrapper(
+                Q(alpha_3_code__in=SPECIAL_LANGUAGE_ALPHA_3_CODES),
+                output_field=models.BooleanField(),
             )
-            obj.create_translation(
-                parler_language,
-                name=gettext_translation.gettext(pycountry_language.name),
-            )
-
-        return obj
-
-    @transaction.atomic
-    def create_option_other(self):
-        obj, created = self.language("en").get_or_create(
-            alpha_3_code=None,
-            translations__name="Other language",
-            defaults={"name": "Other language"},
         )
-        if not created:
-            raise LanguageAlreadyExistsError()
-
-        obj.create_translation("sv", name="Annat språk")
-        obj.create_translation("fi", name="muu kieli")
-
-        return obj
 
 
 class Language(TranslatableModel):
+    """
+    A language identified by its ISO 639-3 alpha-3 code.
+
+    The flags `can_be_spoken_at_home` and `can_be_occurrence_language` tell where the
+    language may be used. They are enforced when a language is chosen, so changing
+    a flag does not remove existing links to the language.
+    """
+
     alpha_3_code = models.CharField(
         max_length=3,
         verbose_name=_("alpha-3 code"),
-        help_text=_("ISO 639-3 (language) or ISO 639-5 (language family) alpha-3 code"),
+        help_text=_("ISO 639-3 alpha-3 code"),
         unique=True,
-        null=True,
-        blank=True,
+    )
+    can_be_spoken_at_home = models.BooleanField(
+        default=True,
+        verbose_name=_("can be spoken at home"),
+        help_text=_(
+            "Whether this language can be chosen as a language spoken at home."
+        ),
+    )
+    can_be_occurrence_language = models.BooleanField(
+        default=True,
+        verbose_name=_("can be occurrence language"),
+        help_text=_(
+            "Whether this language can be chosen as an occurrence language "
+            "and be used for filtering occurrences."
+        ),
     )
     translations = TranslatedFields(
         name=models.CharField(verbose_name=_("name"), max_length=255, blank=True),
@@ -86,19 +85,9 @@ class Language(TranslatableModel):
         return f"{self.name} ({self.alpha_3_code})"
 
     def clean(self):
-        if self.alpha_3_code:
-            try:
-                get_pycountry_language(self.alpha_3_code)
-            except InvalidLanguageCodeError as e:
-                raise ValidationError({"alpha_3_code": e})
+        from .services import LanguageService
 
-
-def get_pycountry_language(language_code):
-    language = pycountry.languages.get(
-        alpha_3=language_code
-    ) or pycountry.language_families.get(alpha_3=language_code)
-
-    if not language:
-        raise InvalidLanguageCodeError(f'Invalid language code "{language_code}"')
-
-    return language
+        try:
+            LanguageService.get_pycountry_language(self.alpha_3_code)
+        except InvalidLanguageCodeError as e:
+            raise ValidationError({"alpha_3_code": e})

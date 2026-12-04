@@ -3,6 +3,7 @@ from uuid import UUID
 import pytest
 from django.contrib.auth import get_user_model
 from freezegun import freeze_time
+from guardian.shortcuts import assign_perm
 
 from children.factories import ChildFactory, ChildWithGuardianFactory
 from children.models import Child
@@ -10,6 +11,8 @@ from children.notifications import NotificationType as ChildrenNotificationType
 from events.consts import NotificationType as EventNotificationType
 from events.factories import EnrolmentFactory, TicketSystemPasswordFactory
 from gdpr.consts import CLEARED_VALUE
+from organisations.factories import OrganisationFactory
+from projects.models import ProjectPermission
 from subscriptions.factories import FreeSpotNotificationSubscriptionFactory
 from subscriptions.models import FreeSpotNotificationSubscription
 from subscriptions.notifications import (
@@ -337,3 +340,120 @@ def test_has_accepted_communication_for_notification_needs_acceptance(
     assert len(queryset_result) == 1
     assert guardian_with_all_communication in queryset_result
     assert guardian_with_filtered_communication not in queryset_result
+
+
+@pytest.mark.django_db
+def test_is_system_administrator_unauthenticated(monkeypatch):
+    user = UserFactory()
+    monkeypatch.setattr(User, "is_authenticated", False)
+    assert not user.is_system_administrator
+
+
+@pytest.mark.django_db
+def test_is_system_administrator_regular_user():
+    user = UserFactory(is_staff=False, is_superuser=False)
+    assert not user.is_system_administrator
+
+
+@pytest.mark.django_db
+def test_is_system_administrator_staff_user():
+    user = UserFactory(is_staff=True, is_superuser=False)
+    assert user.is_system_administrator
+
+
+@pytest.mark.django_db
+def test_is_system_administrator_superuser():
+    user = UserFactory(is_staff=False, is_superuser=True)
+    assert user.is_system_administrator
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_system", [True, False], ids=["system_org", "regular_org"])
+def test_is_system_administrator_organisation_member(is_system):
+    """Membership in an organisation (system or regular) does not grant system
+    administrator rights."""
+    user = UserFactory(is_staff=False, is_superuser=False)
+    org = OrganisationFactory(is_system=is_system)
+    user.organisations.add(org)
+    assert not user.is_system_administrator
+
+
+@pytest.mark.django_db
+def test_user_queryset_system_administrators():
+    staff_user = UserFactory(is_staff=True, is_superuser=False)
+    super_user = UserFactory(is_staff=False, is_superuser=True)
+
+    # User with multiple matching criteria should not be duplicated
+    system_org = OrganisationFactory(is_system=True)
+    multi_role_admin = UserFactory(is_staff=True, is_superuser=True)
+    multi_role_admin.organisations.add(system_org)
+
+    # Non-admins: regular user and users with organisations
+    regular_user = UserFactory(is_staff=False, is_superuser=False)
+    system_org_user = UserFactory(is_staff=False, is_superuser=False)
+    system_org_user.organisations.add(system_org)
+
+    other_org = OrganisationFactory(name="Another Organisation")
+    other_org_user = UserFactory(is_staff=False, is_superuser=False)
+    other_org_user.organisations.add(other_org)
+
+    admins = User.objects.system_administrators()
+
+    assert staff_user in admins
+    assert super_user in admins
+    assert multi_role_admin in admins
+    assert regular_user not in admins
+    assert system_org_user not in admins
+    assert other_org_user not in admins
+    assert admins.count() == 3
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_unauthenticated(monkeypatch):
+    user = UserFactory()
+    monkeypatch.setattr(User, "is_authenticated", False)
+    assert not user.is_event_organiser
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_regular_user():
+    user = UserFactory(is_staff=False, is_superuser=False)
+    assert not user.is_event_organiser
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_system_administrator():
+    user = UserFactory(is_staff=True, is_superuser=False)
+    assert user.is_event_organiser
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_project_admin(project):
+    user = UserFactory(is_staff=False, is_superuser=False)
+    assert not user.is_event_organiser
+
+    # Grant project admin permission without organisation: still not an event organiser
+    assign_perm(ProjectPermission.ADMIN.value, user, project)
+    user.__dict__.pop("administered_projects", None)
+    assert not user.is_event_organiser
+
+    # Add organisation: now both project and organisation are present
+    org = OrganisationFactory(name="Organiser Organisation")
+    user.organisations.add(org)
+    assert user.is_event_organiser
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_organisation_member_without_project():
+    user = UserFactory(is_staff=False, is_superuser=False)
+    org = OrganisationFactory(name="Some Event Organisation")
+    user.organisations.add(org)
+    assert not user.is_event_organiser
+
+
+@pytest.mark.django_db
+def test_is_event_organiser_system_organisation_member_without_project():
+    user = UserFactory(is_staff=False, is_superuser=False)
+    system_org = OrganisationFactory(is_system=True)
+    user.organisations.add(system_org)
+    assert not user.is_event_organiser

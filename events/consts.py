@@ -7,6 +7,7 @@ from kukkuu.exceptions import (
     KukkuuGraphQLError,
     OccurrenceIsFullError,
     PastOccurrenceError,
+    RegistrationNotOpenError,
     TicketSystemPasswordAlreadyAssignedError,
 )
 
@@ -25,6 +26,10 @@ notification_types_that_need_communication_acceptance = (
     NotificationType.EVENT_PUBLISHED,
     NotificationType.EVENT_GROUP_PUBLISHED,
 )
+
+
+# Minimum seats reserved per new enrolment (1 child + 1 guardian)
+MIN_SEATS_PER_ENROLMENT = 2
 
 
 ENROLMENT_DENIED_REASON_TO_GRAPHQL_ERROR: dict[
@@ -69,6 +74,9 @@ ENROLMENT_DENIED_REASON_TO_GRAPHQL_ERROR: dict[
     ),
     EnrolmentDeniedReason.PAST_OCCURRENCE: PastOccurrenceError(
         "Cannot join occurrence in the past"
+    ),
+    EnrolmentDeniedReason.REGISTRATION_NOT_OPEN: RegistrationNotOpenError(
+        "Event registration has not opened yet"
     ),
     EnrolmentDeniedReason.YEARLY_ENROLMENT_LIMIT_REACHED: IneligibleOccurrenceEnrolment(
         "Yearly enrolment limit has been reached"

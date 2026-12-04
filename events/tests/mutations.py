@@ -22,6 +22,7 @@ mutation AddEvent($input: AddEventMutationInput!) {
       participantsPerInvite
       capacityPerOccurrence
       publishedAt
+      registrationOpensAt
       readyForEventGroupPublishing
       ticketSystem {
         type
@@ -96,6 +97,7 @@ mutation PublishEvent($input: PublishEventMutationInput!) {
   publishEvent(input: $input) {
     event {
       publishedAt
+      registrationOpensAt
     }
   }
 }
@@ -120,7 +122,9 @@ mutation AddOccurrence($input: AddOccurrenceMutationInput!) {
         createdAt
       }
       time
-      occurrenceLanguage
+      languages {
+        alpha3Code
+      }
       capacity
       capacityOverride
       ticketSystem {
@@ -128,6 +132,9 @@ mutation AddOccurrence($input: AddOccurrenceMutationInput!) {
         ... on TicketmasterOccurrenceTicketSystem {
           url
         }
+      }
+      accessibilities {
+        slug
       }
     }
   }
@@ -146,7 +153,9 @@ mutation UpdateOccurrence($input: UpdateOccurrenceMutationInput!) {
         createdAt
       }
       time
-      occurrenceLanguage
+      languages {
+        alpha3Code
+      }
       enrolmentCount
       remainingCapacity
       capacity
@@ -156,6 +165,9 @@ mutation UpdateOccurrence($input: UpdateOccurrenceMutationInput!) {
         ... on TicketmasterOccurrenceTicketSystem {
           url
         }
+      }
+      accessibilities {
+        slug
       }
     }
   }
@@ -272,6 +284,7 @@ mutation PublishEventGroup($input: PublishEventGroupMutationInput!) {
         edges {
           node {
             publishedAt
+            registrationOpensAt
           }
         }
       }
@@ -323,11 +336,107 @@ UPDATE_TICKET_ATTENDED_MUTATION = """
         venueName
         validity
         attended
+        bookedChildrenCount
+        bookedGuardiansCount
+        arrivedChildrenCount
+        arrivedGuardiansCount
         occurrenceArrivalStatus {
           enrolmentCount
           attendedEnrolmentCount
+          handledEnrolmentCount
+          attendedSeats
+          reservedSeats
+          capacity
+          pendingArrivalSeats
+          remainingEmptySeats
         }
       }
     }
   }
+"""
+
+COPY_EVENT_GROUP_MUTATION = """
+mutation copyEventGroup($input: CopyEventGroupMutationInput!) {
+  copyEventGroup(input: $input) {
+    eventGroup {
+      id
+      name
+      image
+      imageAltText
+      translations {
+        languageCode
+        name
+        shortDescription
+        description
+        imageAltText
+      }
+      project {
+        id
+      }
+    }
+  }
+}
+"""
+
+COPY_EVENT_MUTATION = """
+mutation copyEvent($input: CopyEventMutationInput!) {
+  copyEvent(input: $input) {
+    event {
+      id
+      name
+      duration
+      participantsPerInvite
+      capacityPerOccurrence
+      eventGroup {
+        id
+      }
+      project {
+        id
+      }
+      themePaths {
+        slug
+      }
+      translations {
+        languageCode
+        name
+        shortDescription
+        description
+      }
+    }
+  }
+}
+"""
+
+SET_ENROLMENT_ATTENDANCE_WITH_COUNTS_MUTATION = """
+mutation SetEnrolmentAttendanceWithCounts($input: SetEnrolmentAttendanceMutationInput!) {
+  setEnrolmentAttendance(input: $input) {
+    enrolment {
+      id
+      attended
+      arrivedChildrenCount
+      arrivedGuardiansCount
+      bookedChildrenCount
+      bookedGuardiansCount
+      arrivedSeats
+    }
+  }
+}
+"""
+
+UPDATE_OCCURRENCE_WITH_OVERRIDE_MUTATION = """
+mutation UpdateOccurrenceWithOverride($input: UpdateOccurrenceMutationInput!) {
+  updateOccurrence(input: $input) {
+    occurrence {
+      id
+      attendedCountOverride
+      attendedChildrenCountOverride
+      attendedAdultsCountOverride
+      attendedSeats
+      calculatedAttendedSeats
+      handledEnrolmentCount
+      pendingArrivalSeats
+      remainingEmptySeats
+    }
+  }
+}
 """

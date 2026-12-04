@@ -2,6 +2,11 @@
 
 :baby: The Culture Kids (Kulttuurin kummilapset) API :violin:
 
+> **Architecture & agent context:** system overview in
+> [ARCHITECTURE.md](./ARCHITECTURE.md);
+> working instructions for developers and AI agents in [AGENTS.md](./AGENTS.md).
+
+
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
@@ -166,7 +171,7 @@ Add admin user (optional)
 
 The emails notifications that Kukkuu sends can be imported from a Google Sheets spreadsheet. To do that, first configure setting `KUKKUU_NOTIFICATIONS_SHEET_ID`, and then either
 
-1. run `python manage.py import_notifications` to import and update all the notifications, or
+1. run `python manage.py import_notifications_from_google_sheets` to import and update all the notifications, or
 2. use actions in Django admin UI's notification list view to have finer control on which notifications to update and create
 
 The notification templates primary import source is https://docs.google.com/spreadsheets/d/1TkdQsO50DHOg5pi1JhzudOL1GKpiK-V2DCIoAipKj-M.
@@ -176,6 +181,10 @@ The environment variable should then be set to:
 ```
 KUKKUU_NOTIFICATIONS_SHEET_ID=1TkdQsO50DHOg5pi1JhzudOL1GKpiK-V2DCIoAipKj-M
 ```
+
+this is then set to `NOTIFICATIONS_SHEET_ID` in `settings.py`.
+
+See more detailed instructions and other importer options from [notification_importers/README.md](./notification_importers/README.md).
 
 #### Daily running, Debugging
 
@@ -196,8 +205,10 @@ For local development, if you prefer, you can alternatively use a shorter, manua
 Here's how you can generate a value for `SECRET_KEY` using Python (Based on Django v5.1.6's
 [get_random_secret_key](https://github.com/django/django/blob/5.1.6/django/core/management/utils.py#L79C5-L84) &
 [get_random_string](https://github.com/django/django/blob/5.1.6/django/utils/crypto.py#L51-L62)):
+
 ```python
 import secrets, string
+
 allowed_chars = string.ascii_lowercase + string.digits + "!@#$%^&*(-_=+)"
 "".join(secrets.choice(allowed_chars) for i in range(50))
 ```
@@ -266,7 +277,6 @@ specification, and line length is limited to 72 characters.
 When [`pre-commit`](https://pre-commit.com/) is in use, [`commitlint`](https://github.com/conventional-changelog/commitlint)
 checks new commit messages for the correct format.
 
-
 ## Application programming interfaces
 
 ### GraphQL API Documentation
@@ -280,6 +290,9 @@ For fetching data for reporting purposes, there is a separate REST API located a
 The API requires authentication via HTTP basic authentication, or alternatively session authentication when DEBUG is `True`. The accessing user must also have Django permission `reports.access_report_api`.
 
 API documentation of the report API can be viewed at http://localhost:8081/reports/schema/redoc/.
+
+> **Historical Note on Report Comparability (Pre-2027 vs. 2027+ / Hekla Release):**
+> Before 2027 (prior to the Hekla release), reports counted only enrolments (`1 enrolment = 1 child`) without counting accompanying adults, and event organizers set occurrence capacities to half of the physical room seats. Starting from the Hekla release (2027+), every enrolment explicitly counts real physical attendees ($2 + \text{extra children} + \text{extra guardians}$, i.e., at least 1 child and 1 accompanying adult per enrolment). Reports exported before 2027 are therefore not directly comparable with reports exported from 2027 onward. See [enrolment decisions documentation](docs/enrolment-decisions.md).
 
 ### GDPR API data export
 
@@ -298,8 +311,9 @@ For events managed internally, Kukkuu provides the following features:
 - **Enrolment Management:**
   - Enrolments are handled directly through the Kukkuu API and can be managed using the Kukkuu Admin UI.
   - Each enrolment creates an `Enrolment` model instance in the database, storing all relevant contact information.
+  - Capacity tracks real physical seat headcounts ($2 + \text{extra children} + \text{extra guardians}$ per enrolment, minimum 1 child + 1 adult). See [enrolment decisions documentation](docs/enrolment-decisions.md).
 - **GraphQL API Access:** Project admins can fetch enrolment data for their events via the GraphQL API. Admins have access only to events within their assigned projects.
-- **QR Code Ticket Verification:**
+- **QR Code Ticket Verification & Arrival Tracking:**
 
   - Enrolment confirmation emails include a QR code for easy ticket verification.
   - This QR code links to a verification URL (configurable via `KUKKUU_TICKET_VERIFICATION_URL`) and includes a unique reference ID generated using `Hashids` (with a salt defined in `KUKKUU_HASHID_SALT`).
@@ -308,6 +322,11 @@ For events managed internally, Kukkuu provides the following features:
   KUKKUU_HASHID_SALT=your_secret_salt
   KUKKUU_TICKET_VERIFICATION_URL=http://your-verification-domain/check-ticket-validity/{reference_id}
   ```
+
+  - There are two ways to mark participants as having arrived for an occurrence:
+    1. **Doorway QR ticket scanning:** Staff at the door scan the QR code to open `/check-ticket-validity/{reference_id}` in `kukkuu-admin` (using `verifyTicket` and `updateTicketAttended`). Staff can confirm or adjust the arrived children and adults counts (pre-filled from the ticket's booked counts and bounded between `0` and booked counts).
+    2. **Admin UI attendee list:** Event organizers can mark attendance (`attended`, `arrivedChildrenCount`, and `arrivedGuardiansCount`) directly in the occurrence's attendee table in `kukkuu-admin` (`setEnrolmentAttendance`).
+  - **Arrival Count Override:** If ticket scanning was unavailable or for any other reason participants could not be marked individually on an internal event, organizers can set both `attendedChildrenCountOverride` and `attendedAdultsCountOverride` (they must be set together, or both cleared) on the occurrence via `kukkuu-admin` (`updateOccurrence`). `attendedCountOverride` is their read-only sum. Reports (`attended_seats`) and Admin UI use the overridden total instead of the calculated sum, ignoring the per-enrolment arrived counts, while keeping the override clearly indicated. (External ticket system events manage tickets and attendance externally and do not use QR verification or arrival counts.)
 
 ### External Ticketing
 
@@ -431,8 +450,8 @@ To use the SMS notification functionality, you have to acquire an API key from
 The following environment variables are needed:
 
 ```python
-NOTIFICATION_SERVICE_API_TOKEN=your_api_key
-NOTIFICATION_SERVICE_API_URL=notification_service_end_point
+NOTIFICATION_SERVICE_API_TOKEN = your_api_key
+NOTIFICATION_SERVICE_API_URL = notification_service_end_point
 ```
 
 ## Releases, changelogs and deployments

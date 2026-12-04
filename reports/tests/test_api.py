@@ -21,9 +21,10 @@ from events.factories import (
 )
 from events.models import Enrolment, Occurrence
 from languages.models import Language
+from languages.services import LanguageService
 from reports.drf_permissions import ACCESS_REPORT_API_PERM
 from reports.serializers import get_primary_contact_language
-from venues.factories import VenueFactory
+from venues.factories import SystemVenueFactory, VenueFactory
 
 CHILDREN_ENDPOINT = "/reports/children/"
 EVENTS_ENDPOINT = "/reports/event/"
@@ -33,9 +34,10 @@ VENUES_ENDPOINT = "/reports/venue/"
 
 @pytest.fixture(autouse=True)
 def languages():
+    Language.objects.all().delete()
     for code in ("fin", "swe", "eng"):
-        Language.objects.create_from_language_code(code)
-    Language.objects.create_option_other()
+        LanguageService.create_from_language_code(code)
+    LanguageService.create_option_other()
 
 
 @pytest.fixture
@@ -84,7 +86,7 @@ def test_children_endpoint(user_api_client, snapshot, django_assert_max_num_quer
             birthyear=2021,
             postal_code="11111",
             relationship__guardian__language="fi",
-            relationship__guardian__languages_spoken_at_home=["fin", None],
+            relationship__guardian__languages_spoken_at_home=["fin", "und"],
             relationship__guardian__email="advocate@example.org",
         )
 
@@ -94,7 +96,7 @@ def test_children_endpoint(user_api_client, snapshot, django_assert_max_num_quer
             birthyear=2021,
             postal_code="22222",
             relationship__guardian__language="sv",
-            relationship__guardian__languages_spoken_at_home=[None],
+            relationship__guardian__languages_spoken_at_home=["und"],
             relationship__guardian__email="parent@example.org",
         )
 
@@ -223,9 +225,19 @@ def test_events_endpoint(
         == 2
     )
     assert (
+        json_data[0]["reserved_seats"]
+        == json_data[0]["occurrences"][0]["reserved_seats"]
+        == 4
+    )
+    assert (
         json_data[1]["enrolment_count"]
         == json_data[1]["occurrences"][0]["enrolment_count"]
         == 2
+    )
+    assert (
+        json_data[1]["reserved_seats"]
+        == json_data[1]["occurrences"][0]["reserved_seats"]
+        == 4
     )
     snapshot.assert_match(json_data)
 
@@ -273,8 +285,10 @@ def test_event_groups_endpoint(
 
     assert len(json_data) == 5
     assert json_data[0]["enrolment_count"] == 1
+    assert json_data[0]["reserved_seats"] == 2
     for i in range(1, 5):
         assert json_data[i]["enrolment_count"] == 0
+        assert json_data[i]["reserved_seats"] == 0
 
     snapshot.assert_match(json_data)
 
@@ -306,7 +320,14 @@ def test_event_groups_retrieve_endpoint(
     json_data = response.json()
 
     assert json_data["enrolment_count"] == 2
-    assert json_data["attended_count"] == 1
+    assert json_data["enrolled_children_count"] == 2
+    assert json_data["enrolled_adults_count"] == 2
+    assert json_data["reserved_seats"] == 4
+    assert json_data["attended_enrolment_count"] == 1
+    assert json_data["attended_count"] == 2
+    assert json_data["attended_children_count"] == 1
+    assert json_data["attended_adults_count"] == 1
+    assert json_data["attended_seats"] == 2
     assert json_data["capacity"] == 20
     assert json_data["project"]["id"] == project.id
     assert json_data["project"]["year"] == project.year
@@ -385,6 +406,22 @@ def test_venue_retrieve_endpoint(
 
 
 @pytest.mark.django_db
+def test_venues_endpoint_includes_system_venue(project, user_api_client):
+    regular_venue = VenueFactory(project=project)
+    system_venue = SystemVenueFactory()
+
+    list_response = user_api_client.get(VENUES_ENDPOINT)
+    assert list_response.status_code == 200
+    list_ids = [v["id"] for v in list_response.json()]
+    assert regular_venue.id in list_ids
+    assert system_venue.id in list_ids
+
+    detail_response = user_api_client.get(f"{VENUES_ENDPOINT}{system_venue.id}/")
+    assert detail_response.status_code == 200
+    assert detail_response.json()["id"] == system_venue.id
+
+
+@pytest.mark.django_db
 def test_venues_endpoint_not_authenticated(user):
     response = APIClient().get(VENUES_ENDPOINT)
     assert response.status_code == 401
@@ -401,3 +438,148 @@ def test_venues_endpoint_no_permission(user_api_client):
     venue = VenueFactory()
     response = user_api_client.get(f"{VENUES_ENDPOINT}{venue.id}/")
     assert response.status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "override,expected_occ_children,expected_occ_adults",
+    [
+        (None, 2, 1),
+        ((0, 0), 0, 0),
+        ((4, 6), 4, 6),
+    ],
+)
+def test_reports_attended_seats_and_override(
+    project,
+    user_api_client,
+    django_assert_max_num_queries,
+    override,
+    expected_occ_children,
+    expected_occ_adults,
+):
+    """
+    Verify /reports/event/ and /reports/event-group/ return effective arrived
+    participant counts (using occurrence overrides when set, without exposing
+    override fields), expose enrolled_children_count / enrolled_adults_count,
+    and expose attended_enrolment_count without increasing query count.
+    """
+    event_group = EventGroupFactory(project=project)
+    event = EventFactory(
+        project=project, event_group=event_group, capacity_per_occurrence=30
+    )
+    children_override, adults_override = override if override else (None, None)
+    expected_occ_seats = expected_occ_children + expected_occ_adults
+    expected_event_children = expected_occ_children + 1
+    expected_event_adults = expected_occ_adults + 1
+    expected_event_seats = expected_occ_seats + 2
+    occ_overridable = OccurrenceFactory(
+        event=event,
+        time=timezone.now(),
+        attended_children_count_override=children_override,
+        attended_adults_count_override=adults_override,
+    )
+    occ_regular = OccurrenceFactory(event=event, time=timezone.now())
+
+    EnrolmentFactory(
+        occurrence=occ_overridable,
+        extra_children_count=2,
+        extra_guardians_count=1,
+        attended=True,
+        arrived_children_count=2,
+        arrived_guardians_count=1,
+    )
+    EnrolmentFactory(
+        occurrence=occ_regular,
+        extra_children_count=0,
+        extra_guardians_count=0,
+        attended=True,
+        arrived_children_count=1,
+        arrived_guardians_count=1,
+    )
+
+    occ_overridable_time = timezone.localtime(occ_overridable.time).isoformat()
+    occ_regular_time = timezone.localtime(occ_regular.time).isoformat()
+
+    with django_assert_max_num_queries(7):
+        event_res = user_api_client.get(EVENTS_ENDPOINT)
+    assert event_res.status_code == 200
+    event_data = event_res.json()[0]
+    expected_occ_overridable = {
+        "id": occ_overridable.id,
+        "time": occ_overridable_time,
+        "venue": {
+            "url": f"http://testserver/reports/venue/{occ_overridable.venue_id}/",
+            "id": occ_overridable.venue_id,
+        },
+        "enrolment_count": 1,
+        "enrolled_children_count": 3,
+        "enrolled_adults_count": 2,
+        "attended_enrolment_count": 1,
+        "attended_count": expected_occ_seats,
+        "attended_children_count": expected_occ_children,
+        "attended_adults_count": expected_occ_adults,
+        "attended_seats": expected_occ_seats,
+        "capacity": 30,
+        "reserved_seats": 5,
+    }
+    expected_occ_regular = {
+        "id": occ_regular.id,
+        "time": occ_regular_time,
+        "venue": {
+            "url": f"http://testserver/reports/venue/{occ_regular.venue_id}/",
+            "id": occ_regular.venue_id,
+        },
+        "enrolment_count": 1,
+        "enrolled_children_count": 1,
+        "enrolled_adults_count": 1,
+        "attended_enrolment_count": 1,
+        "attended_count": 2,
+        "attended_children_count": 1,
+        "attended_adults_count": 1,
+        "attended_seats": 2,
+        "capacity": 30,
+        "reserved_seats": 2,
+    }
+    assert event_data == {
+        "id": event.id,
+        "name": event.name_with_translations,
+        "project": {"id": project.id, "year": project.year},
+        "event_group": {
+            "url": f"http://testserver/reports/event-group/{event_group.id}/",
+            "id": event_group.id,
+        },
+        "occurrences": [expected_occ_overridable, expected_occ_regular],
+        "ticket_system": "internal",
+        "occurrences_count": 2,
+        "enrolment_count": 2,
+        "enrolled_children_count": 4,
+        "enrolled_adults_count": 3,
+        "attended_enrolment_count": 2,
+        "attended_count": expected_event_seats,
+        "attended_children_count": expected_event_children,
+        "attended_adults_count": expected_event_adults,
+        "attended_seats": expected_event_seats,
+        "capacity": 60,
+        "reserved_seats": 7,
+    }
+
+    with django_assert_max_num_queries(7):
+        group_res = user_api_client.get(f"{EVENT_GROUPS_ENDPOINT}{event_group.id}/")
+    assert group_res.status_code == 200
+    assert group_res.json() == {
+        "url": f"http://testserver/reports/event-group/{event_group.id}/",
+        "id": event_group.id,
+        "name": event_group.name_with_translations,
+        "project": {"id": project.id, "year": project.year},
+        "events_count": 1,
+        "enrolment_count": 2,
+        "enrolled_children_count": 4,
+        "enrolled_adults_count": 3,
+        "attended_enrolment_count": 2,
+        "attended_count": expected_event_seats,
+        "attended_children_count": expected_event_children,
+        "attended_adults_count": expected_event_adults,
+        "attended_seats": expected_event_seats,
+        "capacity": 60,
+        "reserved_seats": 7,
+    }

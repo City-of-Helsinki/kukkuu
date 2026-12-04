@@ -122,6 +122,13 @@ VERIFICATION_TOKEN_LENGTH = env("VERIFICATION_TOKEN_LENGTH")
 SUBSCRIPTIONS_AUTH_TOKEN_VALID_MINUTES = env("SUBSCRIPTIONS_AUTH_TOKEN_VALID_MINUTES")
 SUBSCRIPTIONS_AUTH_TOKEN_LENGTH = env("SUBSCRIPTIONS_AUTH_TOKEN_LENGTH")
 
+KUKKUU_DEFAULT_ORGANISATION_NAME = env.str(
+    "KUKKUU_DEFAULT_ORGANISATION_NAME", default="Hekla (system)"
+)
+KUKKUU_DEFAULT_VENUE_NAME = env.str(
+    "KUKKUU_DEFAULT_VENUE_NAME", default=KUKKUU_DEFAULT_ORGANISATION_NAME
+)
+
 if os.path.exists(env_file):
     env.read_env(env_file)
 
@@ -317,11 +324,13 @@ INSTALLED_APPS = [
     "events",
     "venues",
     "languages",
+    "tags",
     "subscriptions",
     "messaging",
-    "importers",
+    "notification_importers",
     "reports",
     "verification_tokens",
+    "organisations.apps.OrganisationsConfig",
     "auditlog_extra",
     "logger_extra",
     "resilient_logger",
@@ -508,11 +517,18 @@ KUKKUU_DEFAULT_EVENT_DURATION = env("KUKKUU_DEFAULT_EVENT_DURATION")
 KUKKUU_DEFAULT_ENROLMENT_LIMIT = 2
 KUKKUU_REMINDER_DAYS_IN_ADVANCE = env("KUKKUU_REMINDER_DAYS_IN_ADVANCE")
 KUKKUU_FEEDBACK_NOTIFICATION_DELAY = env("KUKKUU_FEEDBACK_NOTIFICATION_DELAY")
-KUKKUU_NOTIFICATIONS_SHEET_ID = env("KUKKUU_NOTIFICATIONS_SHEET_ID")
 # How many hours before the occurrence start time
 # the user can unenrol from the occurrence.
 # If set to 0, unenrolment is allowed till the occurrence start.
 KUKKUU_ENROLMENT_UNENROL_HOURS_BEFORE = env("KUKKUU_ENROLMENT_UNENROL_HOURS_BEFORE")
+NOTIFICATIONS_IMPORTER = (
+    # To use project repository filesystem as a source, use the following:
+    "notification_importers.notification_importer.NotificationFileImporter"
+    # To use Google Spreadsheet as a source, use the following:
+    # "notification_importers.notification_importer.NotificationGoogleSheetImporter"
+)
+# NOTIFICATIONS_SHEET_ID only needed with NotificationGoogleSheetImporter
+NOTIFICATIONS_SHEET_ID = env("KUKKUU_NOTIFICATIONS_SHEET_ID")
 
 KUKKUU_HASHID_MIN_LENGTH = 5
 KUKKUU_HASHID_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
@@ -561,7 +577,11 @@ RESILIENT_LOGGER = {
     "clear_sent_entries": True,
 }
 
-SPECTACULAR_SETTINGS = {"TITLE": "Kukkuu report API", "VERSION": "1.0.0"}
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Kukkuu report API",
+    "VERSION": "1.0.0",
+    "REDOC_DIST": "https://cdn.jsdelivr.net/npm/redoc@2",
+}
 
 LOGGING = {
     "version": 1,
