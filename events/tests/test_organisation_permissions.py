@@ -344,3 +344,128 @@ def test_user_can_republish_event_group_when_other_org_events_already_published(
 
     new_own_event.refresh_from_db()
     assert new_own_event.published_at is not None
+
+
+@pytest.mark.django_db
+def test_admin_only_filter_excludes_other_organisation_published_events(
+    project_user_api_client, project
+):
+    """Verify that `adminOnly: true` hides published events from other organisations.
+
+    For a non-system-admin user with project permissions:
+    - Without `adminOnly`, `events` returns published events across all organisations.
+    - With `adminOnly: true`, `events`, `eventsAndEventGroups`, and
+      `eventGroup.events` only return events belonging to the user's own
+      organisation.
+    """
+    from django.utils import timezone
+
+    user_org = project_user_api_client.user.organisations.first()
+    other_org = OrganisationFactory(name="Other Organisation")
+    now = timezone.now()
+
+    own_event = EventFactory(
+        project=project,
+        organisation=user_org,
+        published_at=now,
+        name="Own Event",
+    )
+    other_event = EventFactory(
+        project=project,
+        organisation=other_org,
+        published_at=now,
+        name="Other Org Published Event",
+    )
+    event_group = EventGroupFactory(project=project, published_at=now)
+    own_group_event = EventFactory(
+        project=project,
+        event_group=event_group,
+        organisation=user_org,
+        published_at=now,
+        name="Own Group Event",
+    )
+    EventFactory(
+        project=project,
+        event_group=event_group,
+        organisation=other_org,
+        published_at=now,
+        name="Other Group Event",
+    )
+
+    # Without adminOnly, published events from other organisations are returned
+    executed_default = project_user_api_client.execute(
+        """
+        query Events($projectId: ID) {
+          events(projectId: $projectId) {
+            edges { node { id } }
+          }
+        }
+        """,
+        variables={"projectId": to_global_id("ProjectNode", project.id)},
+    )
+    assert executed_default.get("errors") is None
+    default_ids = {
+        edge["node"]["id"] for edge in executed_default["data"]["events"]["edges"]
+    }
+    assert to_global_id("EventNode", own_event.id) in default_ids
+    assert to_global_id("EventNode", other_event.id) in default_ids
+
+    # With adminOnly: true, only own organisation events are returned
+    executed_admin_only = project_user_api_client.execute(
+        """
+        query AdminEvents($projectId: ID, $groupId: ID!) {
+          events(projectId: $projectId, adminOnly: true) {
+            edges { node { id } }
+          }
+          eventsAndEventGroups(projectId: $projectId, adminOnly: true) {
+            edges {
+              node {
+                ... on EventNode { id }
+                ... on EventGroupNode {
+                  id
+                  events(adminOnly: true) {
+                    edges { node { id } }
+                  }
+                }
+              }
+            }
+          }
+          eventGroup(id: $groupId) {
+            events(adminOnly: true) {
+              edges { node { id } }
+            }
+          }
+        }
+        """,
+        variables={
+            "projectId": to_global_id("ProjectNode", project.id),
+            "groupId": to_global_id("EventGroupNode", event_group.id),
+        },
+    )
+    assert executed_admin_only.get("errors") is None
+
+    events_ids = {
+        edge["node"]["id"] for edge in executed_admin_only["data"]["events"]["edges"]
+    }
+    assert events_ids == {
+        to_global_id("EventNode", own_event.id),
+        to_global_id("EventNode", own_group_event.id),
+    }
+
+    combined_nodes = [
+        edge["node"]
+        for edge in executed_admin_only["data"]["eventsAndEventGroups"]["edges"]
+    ]
+    combined_event_ids = {n["id"] for n in combined_nodes if "events" not in n}
+    assert combined_event_ids == {to_global_id("EventNode", own_event.id)}
+
+    group_node = next(n for n in combined_nodes if "events" in n)
+    assert {e["node"]["id"] for e in group_node["events"]["edges"]} == {
+        to_global_id("EventNode", own_group_event.id)
+    }
+
+    detail_group_ids = {
+        e["node"]["id"]
+        for e in executed_admin_only["data"]["eventGroup"]["events"]["edges"]
+    }
+    assert detail_group_ids == {to_global_id("EventNode", own_group_event.id)}
