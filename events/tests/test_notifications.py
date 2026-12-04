@@ -1189,6 +1189,37 @@ def test_event_notification_does_not_refetch_child_per_guardian(
 
 
 @pytest.mark.django_db
+def test_notification_guardians_are_not_reused_for_another_notification_type(
+    project,
+    mock_user_create_subscriptions_management_auth_token,
+):
+    for notification_type, subject in (
+        (NotificationType.OCCURRENCE_CANCELLED, "Cancelled"),
+        (NotificationType.EVENT_PUBLISHED, "Published"),
+    ):
+        create_notification_template_in_language(
+            notification_type, "fi", subject=subject, body_text="Body"
+        )
+    child = ChildWithGuardianFactory(
+        project=project,
+        relationship__guardian__language="fi",
+        relationship__guardian__has_accepted_communication=False,
+    )
+    event = EventFactory(project=project)
+
+    # OCCURRENCE_CANCELLED does not need accepted communication, but
+    # EVENT_PUBLISHED does, so the same child must not get the second mail.
+    send_event_notifications_to_guardians(
+        event, NotificationType.OCCURRENCE_CANCELLED, [child]
+    )
+    send_event_notifications_to_guardians(
+        event, NotificationType.EVENT_PUBLISHED, [child]
+    )
+
+    assert [message.subject for message in mail.outbox] == ["Cancelled"]
+
+
+@pytest.mark.django_db
 def test_notification_child_relations_are_in_each_guardians_language(
     project,
     mock_user_create_subscriptions_management_auth_token,
