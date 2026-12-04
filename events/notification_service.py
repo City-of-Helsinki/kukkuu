@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from django.conf import settings
-from django.db.models import Model, QuerySet
+from django.db.models import Model, Prefetch, QuerySet, prefetch_related_objects
 from django.utils import timezone, translation
 from django_ilmoitin.utils import send_notification
 
@@ -20,6 +20,7 @@ from events.utils import (
     get_occurrence_enrol_ui_url,
     get_occurrence_ui_url,
 )
+from users.models import Guardian
 from users.utils import get_communication_unsubscribe_ui_url
 
 if TYPE_CHECKING:
@@ -47,6 +48,28 @@ def _refresh_in_language(value):
         return value
 
 
+def _prefetch_eligible_guardians(
+    children: Child | QuerySet | list[Child], notification_type: str
+) -> list[Child]:
+    """
+    Normalize `children` to a list and prefetch eligible guardians (plus their
+    users for unsubscribe token generation) in a single query.
+    """
+    child_list = list(children) if isinstance(children, Iterable) else [children]
+    if child_list:
+        prefetch_related_objects(
+            child_list,
+            Prefetch(
+                "guardians",
+                queryset=Guardian.objects.has_accepted_communication_for_notification(
+                    notification_type
+                ).select_related("user"),
+                to_attr="_notification_guardians",
+            ),
+        )
+    return child_list
+
+
 def send_event_notifications_to_guardians(
     event: "Event",
     notification_type: str,
@@ -63,14 +86,11 @@ def send_event_notifications_to_guardians(
     guardian. All contexts are collected before dispatching so context errors
     do not cause partial duplicate mailings.
     """
-    if not isinstance(children, Iterable):
-        children = [children]
+    child_list = _prefetch_eligible_guardians(children, notification_type)
 
     recipient_for_address = {}
-    for child in children:
-        for guardian in child.guardians.has_accepted_communication_for_notification(
-            notification_type
-        ):
+    for child in child_list:
+        for guardian in child._notification_guardians:
             recipient_for_address[guardian.email] = (child, guardian)
 
     recipients_by_language = defaultdict(list)
@@ -152,14 +172,11 @@ def send_event_group_notifications_to_guardians(
     localized events, and children are fetched once per language rather than
     per guardian.
     """
-    if not isinstance(children, Iterable):
-        children = [children]
+    child_list = _prefetch_eligible_guardians(children, notification_type)
 
     recipients_by_language = defaultdict(list)
-    for child in children:
-        for guardian in child.guardians.has_accepted_communication_for_notification(
-            notification_type
-        ):
+    for child in child_list:
+        for guardian in child._notification_guardians:
             recipients_by_language[guardian.language].append((child, guardian))
 
     for language, recipients in recipients_by_language.items():

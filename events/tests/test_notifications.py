@@ -1178,9 +1178,14 @@ def test_event_notification_does_not_refetch_child_per_guardian(
     assert len(mail.outbox) == 4
     child_selects = [q["sql"] for q in queries if 'FROM "children_child"' in q["sql"]]
     event_selects = [q["sql"] for q in queries if 'FROM "events_event"' in q["sql"]]
-    # One bulk Child query and one Event query per recipient language (sv, en).
+    guardian_selects = [
+        q["sql"] for q in queries if 'FROM "users_guardian"' in q["sql"]
+    ]
+    # One bulk Child query and one Event query per recipient language (sv, en),
+    # plus a single prefetched Guardian query across all children.
     assert len(child_selects) == 2
     assert len(event_selects) == 2
+    assert len(guardian_selects) == 1
 
 
 @pytest.mark.django_db
