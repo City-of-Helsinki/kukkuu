@@ -1943,6 +1943,7 @@ class Query:
         EventOrEventGroupConnection,
         project_id=graphene.ID(),
         upcoming=graphene.Boolean(),
+        admin_only=graphene.Boolean(),
     )
     occurrences = DjangoFilterConnectionField(OccurrenceNode)
 
@@ -1966,6 +1967,9 @@ class Query:
         if kwargs.get("upcoming", False):
             event_qs = event_qs.upcoming()
             event_group_qs = event_group_qs.upcoming()
+
+        if kwargs.get("admin_only", False):
+            event_qs = event_qs.user_can_administer(info.context.user)
 
         return sorted(
             (
