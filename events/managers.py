@@ -110,6 +110,22 @@ class EventQueryset(TranslatableQuerySet):
 
         return self.filter(admin_q | published_q).distinct()
 
+    def user_can_administer(self, user):
+        """Return events that the given user is allowed to administer.
+
+        Unauthenticated users receive an empty queryset. Authenticated users
+        are scoped to their `administered_projects` and, unless
+        `is_system_administrator`, to their assigned `organisations`.
+        """
+        if not user.is_authenticated:
+            return self.none()
+
+        qs = self.filter(project__in=user.administered_projects)
+        if not user.is_system_administrator:
+            qs = qs.filter(organisation__in=user.organisations.all())
+
+        return qs.distinct()
+
     def published(self):
         return self.filter(published_at__isnull=False)
 
