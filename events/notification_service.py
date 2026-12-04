@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
+from copy import copy
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from django.conf import settings
@@ -52,10 +53,13 @@ def _prefetch_eligible_guardians(
     children: Child | QuerySet | list[Child], notification_type: str
 ) -> list[Child]:
     """
-    Normalize `children` to a list and prefetch eligible guardians (plus their
-    users for unsubscribe token generation) in a single query.
+    Normalize `children` to a list of copies and prefetch eligible guardians
+    (plus their users for unsubscribe token generation) in a single query.
     """
     child_list = list(children) if isinstance(children, Iterable) else [children]
+    # Prefetch on copies, to avoid leaving a type-specific guardian list on the
+    # caller's children, where the next call would reuse it:
+    child_list = [copy(child) for child in child_list]
     if child_list:
         prefetch_related_objects(
             child_list,
