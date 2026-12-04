@@ -119,7 +119,14 @@ class EventFilter(django_filters.FilterSet):
         ),
     )
     family_only = django_filters.BooleanFilter(method="noop_filter")
-    admin_only = django_filters.BooleanFilter(method="filter_by_admin_only")
+    admin_only = django_filters.BooleanFilter(
+        method="filter_by_admin_only",
+        help_text=(
+            "When true, return only events the current user can administer "
+            "(scoped by administered projects and, for non-system-administrators, "
+            "assigned organisations)."
+        ),
+    )
 
     # Filters that require `child_id` (enforced in filter_queryset) and are handled
     # by EventSearchService.search(). Update this tuple when adding or removing
