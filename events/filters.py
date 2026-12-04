@@ -119,6 +119,7 @@ class EventFilter(django_filters.FilterSet):
         ),
     )
     family_only = django_filters.BooleanFilter(method="noop_filter")
+    admin_only = django_filters.BooleanFilter(method="filter_by_admin_only")
 
     # Filters that require `child_id` (enforced in filter_queryset) and are handled
     # by EventSearchService.search(). Update this tuple when adding or removing
@@ -145,6 +146,7 @@ class EventFilter(django_filters.FilterSet):
             "theme_paths",
             "accessibilities",
             "family_only",
+            "admin_only",
         ]
 
     def noop_filter(self, qs, name, value):
@@ -155,6 +157,12 @@ class EventFilter(django_filters.FilterSet):
         """Filter events to upcoming events when value is truthy."""
         if value:
             return qs.upcoming()
+        return qs
+
+    def filter_by_admin_only(self, qs, name, value):
+        """Filter events to those the user can administer when value is truthy."""
+        if value:
+            return qs.user_can_administer(self.request.user)
         return qs
 
     def filter_queryset(self, queryset):
