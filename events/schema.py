@@ -1943,7 +1943,13 @@ class Query:
         EventOrEventGroupConnection,
         project_id=graphene.ID(),
         upcoming=graphene.Boolean(),
-        admin_only=graphene.Boolean(),
+        admin_only=graphene.Boolean(
+            description=(
+                "When true, return only events the current user can administer "
+                "(scoped by administered projects and, for non-system-administrators, "
+                "assigned organisations)."
+            )
+        ),
     )
     occurrences = DjangoFilterConnectionField(OccurrenceNode)
 
