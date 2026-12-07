@@ -230,7 +230,7 @@ def validate_event_group_and_events_project_match(
         )
 
 
-def validate_registration_opens_at(registration_opens_at) -> None:
+def validate_registration_opens_at(registration_opens_at, *, now=None) -> None:
     """Validate the registration opening time given when publishing events."""
     if registration_opens_at is None:
         raise ValidationError(
@@ -242,7 +242,8 @@ def validate_registration_opens_at(registration_opens_at) -> None:
             _("Registration opening time must include a timezone offset."),
             code=DATA_VALIDATION_ERROR,
         )
-    if registration_opens_at < timezone.now():
+    current_time = timezone.now() if now is None else now
+    if registration_opens_at < current_time:
         raise ValidationError(
             _("Registration opening time must be now or in the future."),
             code=DATA_VALIDATION_ERROR,
