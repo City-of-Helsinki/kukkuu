@@ -25,7 +25,7 @@ class LanguageSpokenAtHomeInlineForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields["language"].queryset = Language.objects.filter(
             Q(can_be_spoken_at_home=True) | Q(pk=self.instance.language_id)
-        )
+        ).prefetch_related("translations")
 
 
 class OccurrenceLanguageInlineForm(forms.ModelForm):
@@ -40,4 +40,4 @@ class OccurrenceLanguageInlineForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields["language"].queryset = Language.objects.filter(
             Q(can_be_occurrence_language=True) | Q(pk=self.instance.language_id)
-        )
+        ).prefetch_related("translations")
