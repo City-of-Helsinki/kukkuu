@@ -7,6 +7,7 @@ from django.contrib.admin.utils import model_format_dict, quote
 from django.contrib.admin.widgets import AdminSplitDateTime, FilteredSelectMultiple
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Count
 from django.forms import BaseInlineFormSet, ModelMultipleChoiceField
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -496,7 +497,9 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
 
 class EventGroupForm(TranslatableModelForm):
     events = ModelMultipleChoiceField(
-        queryset=Event.objects.all(),
+        queryset=Event.objects.select_related("project").prefetch_related(
+            "translations"
+        ),
         widget=FilteredSelectMultiple(verbose_name="events", is_stacked=False),
         required=False,
     )
@@ -599,7 +602,7 @@ class EventGroupAdmin(PublishActionMixin, TranslatableAdmin):
 
     @admin.display(description=_("event count"))
     def get_event_count(self, obj):
-        return obj.events.count()
+        return obj.event_count
 
     @transaction.atomic
     def save_model(self, request, obj, form, change):
@@ -610,7 +613,9 @@ class EventGroupAdmin(PublishActionMixin, TranslatableAdmin):
         return (
             super()
             .get_queryset(request)
-            .prefetch_related("translations", "project__translations", "events")
+            .select_related("project")
+            .prefetch_related("translations", "project__translations")
+            .annotate(event_count=Count("events", distinct=True))
         )
 
 
@@ -665,8 +670,8 @@ class TicketSystemChildPasswordAdmin(AuditlogAdminViewAccessLogMixin, admin.Mode
         return (
             super()
             .get_queryset(request)
-            .select_related("child")
-            .prefetch_related("child__guardians")
+            .select_related("child", "event", "event__project")
+            .prefetch_related("child__guardians", "event__translations")
         )
 
 
@@ -736,6 +741,19 @@ class EnrolmentAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     ]
     date_hierarchy = "created_at"
     order = "-created_at"
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related(
+                "child",
+                "occurrence",
+                "occurrence__event",
+                "occurrence__event__project",
+            )
+            .prefetch_related("occurrence__event__translations")
+        )
 
     @admin.display(description=_("event"))
     def get_event(self, obj: Enrolment):
