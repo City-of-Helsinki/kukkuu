@@ -134,19 +134,6 @@ def validate_enrolment_deletion(enrolment: Enrolment) -> None:
         )
 
 
-def get_visible_ticket_system_url(event: Event, url: str, user) -> Optional[str]:
-    """
-    Hide the external ticket system URL before the event's registration opens from
-    users who can't administer the event.
-
-    :return: None if the given event's registration is not open and the user can not
-        administer the event, otherwise the given url.
-    """
-    if event.is_registration_open() or event.can_user_administer(user):
-        return url
-    return None
-
-
 TICKET_SYSTEM_URL_DESCRIPTION = (
     "Null before the event's registration opens, unless the user can administer "
     "the event."
