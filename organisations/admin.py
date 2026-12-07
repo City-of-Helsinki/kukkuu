@@ -11,6 +11,9 @@ class OrganisationUserInline(admin.TabularInline):
     verbose_name = "User"
     verbose_name_plural = "Users"
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("user")
+
 
 @admin.register(Organisation)
 class OrganisationAdmin(admin.ModelAdmin):
