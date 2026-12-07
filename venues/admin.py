@@ -28,6 +28,14 @@ class VenueAdmin(TranslatableAdmin):
         OccurrencesInline,
     ]
 
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("project")
+            .prefetch_related("translations")
+        )
+
     @admin.display(description=_("project"))
     def get_project_year(self, obj):
         return obj.project.year if obj.project else "-"

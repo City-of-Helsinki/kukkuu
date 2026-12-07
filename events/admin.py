@@ -128,18 +128,15 @@ class OccurrencesInline(admin.StackedInline):
     model = Occurrence
     extra = 0
     show_change_link = True
+    readonly_fields = ("event", "venue")
 
-    def formfield_for_foreignkey(self, db_field, request, **kwargs):
-        if db_field.name == "venue":
-            kwargs["queryset"] = Venue.objects.filter(is_system=False)
-        return super().formfield_for_foreignkey(db_field, request, **kwargs)
-
-    def get_readonly_fields(self, request, obj=None):
-        readonly = list(super().get_readonly_fields(request, obj))
-        if getattr(obj, "is_external_ticket_system_event", False):
-            if "venue" not in readonly:
-                readonly.append("venue")
-        return tuple(readonly)
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("event", "event__project", "venue", "venue__project")
+            .prefetch_related("event__translations", "venue__translations")
+        )
 
     def has_add_permission(self, request, obj=None):
         """
