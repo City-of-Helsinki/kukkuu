@@ -948,3 +948,79 @@ def test_event_admin_change_view_occurrences_inline_scales_o1(admin_client):
         assert admin_client.get(url).status_code == 200
 
     assert len(scaled) == len(baseline)
+
+
+@pytest.mark.django_db
+def test_event_admin_changelist_queries_scale_o1(admin_client):
+    project = ProjectFactory()
+    group = EventGroupFactory(project=project)
+    EventFactory(project=project, event_group=group)
+    url = reverse("admin:events_event_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    EventFactory.create_batch(5, project=project, event_group=group)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)
+
+
+@pytest.mark.django_db
+def test_occurrence_admin_change_view_queries_scale_o1(admin_client, languages):
+    from children.factories import ChildFactory
+    from subscriptions.factories import FreeSpotNotificationSubscriptionFactory
+    from venues.factories import VenueFactory
+
+    project = ProjectFactory()
+    event = EventFactory(project=project)
+    venue = VenueFactory(project=project)
+    occurrence = OccurrenceFactory(event=event, venue=venue)
+    EnrolmentFactory(occurrence=occurrence, child=ChildFactory(project=project))
+    FreeSpotNotificationSubscriptionFactory(
+        occurrence=occurrence, child=ChildFactory(project=project)
+    )
+    url = reverse("admin:events_occurrence_change", args=[quote(occurrence.pk)])
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    # Add unrelated Events, Venues, and Children
+    EventFactory.create_batch(4, project=project)
+    VenueFactory.create_batch(4, project=project)
+    ChildFactory.create_batch(4, project=project)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)
+
+
+@pytest.mark.django_db
+def test_occurrence_admin_changelist_queries_scale_o1(admin_client):
+    from venues.factories import VenueFactory
+
+    project = ProjectFactory()
+    event = EventFactory(project=project)
+    venue = VenueFactory(project=project)
+    OccurrenceFactory(event=event, venue=venue)
+    url = reverse("admin:events_occurrence_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    # Reuse same event & venue so sidebar RelatedOnlyFieldListFilter choices stay fixed
+    OccurrenceFactory.create_batch(5, event=event, venue=venue)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)

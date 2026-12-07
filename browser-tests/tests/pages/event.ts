@@ -1,6 +1,7 @@
 import { Selector } from "testcafe";
 import { screen } from "@testing-library/testcafe";
 import getDropdownOption from "../utils/getDropdownOption";
+import selectAutocompleteOption from "../utils/selectAutocompleteOption";
 
 import { envUrl } from "../utils/settings";
 
@@ -25,7 +26,7 @@ export const eventAdd = {
   participants: screen.getByLabelText("Participants per invite:"),
   duration: screen.getByLabelText("Duration:"),
   readyForPublish: screen.getByLabelText("Ready for event group publishing"),
-  eventGroup: screen.getByLabelText("Event group:"),
+  eventGroup: Selector(".field-event_group .select2-selection"),
   organisation: Selector(".field-organisation .select2-selection"),
 };
 
@@ -39,11 +40,10 @@ export const fillFormAdd = async (
   projectName: string | RegExp,
   eventGroupName: string,
 ) => {
-  const eventGroupOption = eventAdd.eventGroup.find("option");
-  const eventGroupRegexp = new RegExp(eventGroupName, "i");
-
   // Select an organisation option from autocomplete dropdown
-  const organisationOption = Selector(".select2-results__option")
+  const organisationOption = Selector(
+    '.select2-container--open .select2-results__option[role="option"]'
+  )
     .filterVisible()
     .nth(0);
 
@@ -57,11 +57,11 @@ export const fillFormAdd = async (
     .click(eventAdd.participants)
     .click(getDropdownOption(event.participants))
     .typeText(eventAdd.duration, event.duration)
-    .click(eventAdd.readyForPublish)
-    .click(eventAdd.eventGroup)
-    .click(eventGroupOption.withText(eventGroupRegexp))
-    .click(eventAdd.organisation)
-    .click(organisationOption);
+    .click(eventAdd.readyForPublish);
+
+  await selectAutocompleteOption(t, eventAdd.eventGroup, eventGroupName);
+
+  await t.click(eventAdd.organisation).click(organisationOption);
 };
 
 // create new event

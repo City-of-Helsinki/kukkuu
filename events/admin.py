@@ -184,7 +184,6 @@ class EventThemePathInline(ThroughModelTabularInline):
     model = EventThemePath
     extra = 0
     autocomplete_fields = ("theme_path",)
-    raw_id_fields = ("theme_path",)
 
     def get_queryset(self, request):
         # The row labels (EventThemePath.__str__) use the event and the theme path
@@ -200,7 +199,6 @@ class OccurrenceAccessibilityInline(ThroughModelTabularInline):
     model = OccurrenceAccessibility
     extra = 0
     autocomplete_fields = ("accessibility",)
-    raw_id_fields = ("accessibility",)
 
     def get_queryset(self, request):
         # The row labels (OccurrenceAccessibility.__str__) use the occurrence
@@ -261,7 +259,7 @@ class EventAdmin(PublishActionMixin, TranslatableAdmin):
         "ticket_system_end_time",
     )
     list_display_links = ("id", "name")
-    autocomplete_fields = ["organisation"]
+    autocomplete_fields = ["organisation", "event_group"]
     fields = (
         "project",
         "name",
@@ -303,13 +301,25 @@ class EventAdmin(PublishActionMixin, TranslatableAdmin):
         return (
             super()
             .get_queryset(request)
+            .select_related(
+                "organisation",
+                "project",
+                "event_group",
+                "event_group__project",
+            )
             .prefetch_related(
                 "translations",
                 "event_group__translations",
                 "project__translations",
-                "event_group__project",
             )
         )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "project":
+            kwargs["queryset"] = db_field.remote_field.model.objects.prefetch_related(
+                "translations"
+            )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
@@ -341,7 +351,10 @@ class EnrolmentsInline(admin.TabularInline):
     )
 
     formset = EnrolmentsInlineFormSet
-    raw_id_fields = ("child",)
+    autocomplete_fields = ("child",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("child")
 
 
 class FreeSpotNotificationSubscriptionInline(admin.TabularInline):
@@ -349,7 +362,10 @@ class FreeSpotNotificationSubscriptionInline(admin.TabularInline):
     extra = 0
     fields = ("child", "created_at")
     readonly_fields = ("created_at",)
-    raw_id_fields = ("child",)
+    autocomplete_fields = ("child",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("child", "occurrence")
 
 
 @admin.register(Occurrence)
@@ -385,6 +401,7 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
         "attended_adults_count_override",
         "ticket_system_url",
     )
+    autocomplete_fields = ("event", "venue")
     inlines = [
         OccurrenceLanguageInline,
         OccurrenceAccessibilityInline,
@@ -422,7 +439,7 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
 
     @admin.display(description=_("subscriptions"))
     def get_free_spot_notification_subscriptions(self, obj):
-        return obj.free_spot_notification_subscriptions.count()
+        return obj.free_spot_notification_subscription_count
 
     @admin.display(description=_("languages"))
     def get_languages(self, obj):
@@ -458,10 +475,11 @@ class OccurrenceAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
             .get_queryset(request)
             .with_reserved_seats()
             .with_attended_seats()
+            .with_free_spot_notification_subscription_count()
+            .select_related("event", "event__project", "venue", "venue__project")
             .prefetch_related(
                 "event__translations",
                 "venue__translations",
-                "free_spot_notification_subscriptions",
                 "languages",
             )
         )
