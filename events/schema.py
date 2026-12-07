@@ -1220,7 +1220,6 @@ class ImportTicketSystemPasswordsMutation(graphene.relay.ClientIDMutation):
     @transaction.atomic
     @map_enums_to_values_in_kwargs
     def mutate_and_get_payload(cls, root, info, **kwargs):
-        event_id = get_node_id_from_global_id(kwargs.get("event_id"), "EventNode")
         given_passwords = kwargs.get("passwords")
 
         if not given_passwords:
@@ -1229,10 +1228,7 @@ class ImportTicketSystemPasswordsMutation(graphene.relay.ClientIDMutation):
                 "At least 1 password required."
             )
 
-        try:
-            event = Event.objects.user_can_view(info.context.user).get(pk=event_id)
-        except Event.DoesNotExist as e:
-            raise ObjectDoesNotExistError(e)
+        event = get_obj_if_user_can_administer(info, kwargs.get("event_id"), Event)
 
         # Save passwords one by one instead of bulk, to also collect the errors...
         (imported_passwords, errors) = cls._create_batch(
