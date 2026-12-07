@@ -15,7 +15,10 @@ class RelationshipInline(admin.TabularInline):
     extra = 0
     fields = ("guardian", "type", "created_at")
     readonly_fields = ("created_at",)
-    raw_id_fields = ("guardian",)
+    autocomplete_fields = ("guardian",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("guardian")
 
     def has_change_permission(self, request, obj=None):
         return False
@@ -25,6 +28,11 @@ class EnrolmentInline(admin.TabularInline):
     model = Enrolment
     extra = 0
     readonly_fields = ("created_at",)
+    autocomplete_fields = ("occurrence",)
+    show_change_link = True
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("occurrence")
 
 
 class LanguagesSpokenAtHomeInline(admin.TabularInline):
@@ -34,17 +42,37 @@ class LanguagesSpokenAtHomeInline(admin.TabularInline):
     verbose_name = _("Language spoken at home")
     verbose_name_plural = _("Languages spoken at home")
 
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("language")
+            .prefetch_related("language__translations")
+        )
+
 
 class SubscriptionInline(admin.TabularInline):
     model = FreeSpotNotificationSubscription
     extra = 0
     readonly_fields = ("created_at",)
+    autocomplete_fields = ("occurrence",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("child", "occurrence")
 
 
 class TicketSystemPasswordInline(admin.TabularInline):
     model = TicketSystemPassword
     extra = 0
     fields = ("event", "value", "assigned_at")
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("event", "event__project")
+            .prefetch_related("event__translations")
+        )
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -97,6 +125,13 @@ class ChildAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
             .with_theme_path()
             .prefetch_related("guardians")
         )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "project":
+            kwargs["queryset"] = db_field.remote_field.model.objects.prefetch_related(
+                "translations"
+            )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     @admin.display(description=_("guardian"))
     def get_guardian(self, obj):
