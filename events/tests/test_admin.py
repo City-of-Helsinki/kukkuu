@@ -6,6 +6,8 @@ from django.contrib.admin import helpers
 from django.contrib.admin.sites import AdminSite
 from django.contrib.admin.utils import quote
 from django.contrib.auth.models import Permission
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
@@ -895,3 +897,54 @@ def test_occurrences_inline_supports_venue_parent():
     assert isinstance(readonly, tuple)
     assert inline.has_add_permission(request, obj=venue) is False
     assert inline.has_delete_permission(request, obj=venue) is True
+
+
+@pytest.mark.django_db
+def test_venue_admin_change_view_occurrences_inline_scales_o1(admin_client):
+    from venues.factories import VenueFactory
+
+    project = ProjectFactory()
+    venue = VenueFactory(project=project)
+    event = EventFactory(project=project)
+    OccurrenceFactory(event=event, venue=venue)
+    url = reverse("admin:venues_venue_change", args=[quote(venue.pk)])
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    # Add unrelated Events and additional Occurrences on this Venue
+    EventFactory.create_batch(3, project=project)
+    for _i in range(3):
+        OccurrenceFactory(event=EventFactory(project=project), venue=venue)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)
+
+
+@pytest.mark.django_db
+def test_event_admin_change_view_occurrences_inline_scales_o1(admin_client):
+    from venues.factories import VenueFactory
+
+    project = ProjectFactory()
+    event = EventFactory(project=project)
+    OccurrenceFactory(event=event, venue=VenueFactory(project=project))
+    url = reverse("admin:events_event_change", args=[quote(event.pk)])
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    # Add unrelated Venues and additional Occurrences on this Event
+    VenueFactory.create_batch(3, project=project)
+    for _i in range(3):
+        OccurrenceFactory(event=event, venue=VenueFactory(project=project))
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)
