@@ -1,7 +1,14 @@
 import pytest
+from django.contrib.admin.utils import quote
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
+from django.contrib.auth.models import Group
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 
+from children.factories import ChildFactory, RelationshipFactory
 from users.admin import UserAdmin
+from users.factories import GuardianFactory, UserFactory
 
 
 @pytest.mark.django_db
@@ -91,3 +98,89 @@ def test_kukkuu_user_admin_fieldsets_permissions_override():
     assert "Warning: Permissions assigned here are GLOBAL" in str(
         global_perms_fieldset["description"]
     )
+
+
+def _select_queries(queries):
+    return [q for q in queries if q["sql"].lstrip().upper().startswith("SELECT")]
+
+
+@pytest.mark.django_db
+def test_guardian_admin_change_view_query_count_scales_o1(admin_client, languages):
+    guardian = GuardianFactory()
+    RelationshipFactory(guardian=guardian, child=ChildFactory())
+    url = reverse("admin:users_guardian_change", args=[quote(guardian.pk)])
+
+    # Warm up ContentType / permission caches
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        response = admin_client.get(url)
+    assert response.status_code == 200
+
+    # Add unrelated Users, unrelated Children, and extra Relationships on this guardian
+    UserFactory.create_batch(5)
+    ChildFactory.create_batch(5)
+    for _ in range(3):
+        RelationshipFactory(guardian=guardian, child=ChildFactory())
+
+    with CaptureQueriesContext(connection) as scaled:
+        response = admin_client.get(url)
+    assert response.status_code == 200
+    assert len(scaled) == len(baseline)
+
+
+@pytest.mark.django_db
+def test_guardian_admin_changelist_select_queries_scale_o1(admin_client):
+    GuardianFactory()
+    url = reverse("admin:users_guardian_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    GuardianFactory.create_batch(5)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(_select_queries(scaled)) == len(_select_queries(baseline))
+
+
+@pytest.mark.django_db
+def test_user_admin_changelist_select_queries_scale_o1(admin_client):
+    GuardianFactory()
+    url = reverse("admin:users_user_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    GuardianFactory.create_batch(5)
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(_select_queries(scaled)) == len(_select_queries(baseline))
+
+
+@pytest.mark.django_db
+def test_group_admin_changelist_queries_scale_o1(admin_client):
+    g1 = Group.objects.create(name="Group 1")
+    g1.user_set.add(UserFactory())
+    url = reverse("admin:auth_group_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    for i in range(2, 7):
+        g = Group.objects.create(name=f"Group {i}")
+        g.user_set.add(UserFactory())
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(scaled) == len(baseline)
