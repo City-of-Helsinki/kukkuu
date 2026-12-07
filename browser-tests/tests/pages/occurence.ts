@@ -1,6 +1,7 @@
 import { screen } from "@testing-library/testcafe";
 import { envUrl } from "../utils/settings";
 import { Selector } from "testcafe";
+import selectAutocompleteOption from "../utils/selectAutocompleteOption";
 
 export const occurence = {
   name: `Test event occurence ${new Date().toUTCString()}`,
@@ -15,8 +16,8 @@ export const occurenceAdd = {
   }),
   nowLink: Selector("a").withText(/Nyt|Now/i),
   date: Selector("p").withText(/Pvm:|Date:/i),
-  event: screen.getByLabelText("Event:"),
-  venue: screen.getByLabelText("Venue:"),
+  event: Selector(".field-event .select2-selection"),
+  venue: Selector(".field-venue .select2-selection"),
   capacityOverride: screen.getByLabelText("Capacity override:"),
 };
 
@@ -29,11 +30,6 @@ export const fillFormAdd = async (
   eventName: string,
   venueName: string
 ) => {
-  const eventOption = occurenceAdd.event.find("option");
-  const eventRegexp = new RegExp(eventName, "i");
-
-  const venueOption = occurenceAdd.venue.find("option");
-  const venueRegexp = new RegExp(venueName, "i");
   const today = new Date();
 
   await t
@@ -41,12 +37,12 @@ export const fillFormAdd = async (
       occurenceAdd.date,
       `${today.getFullYear() + 1}-${today.getMonth()}-${today.getDate()}`
     )
-    .click(occurenceAdd.nowLink)
-    .click(occurenceAdd.event)
-    .click(eventOption.withText(eventRegexp))
-    .click(occurenceAdd.venue)
-    .click(venueOption.withText(venueRegexp))
-    .typeText(occurenceAdd.capacityOverride, occurence.capacity);
+    .click(occurenceAdd.nowLink);
+
+  await selectAutocompleteOption(t, occurenceAdd.event, eventName);
+  await selectAutocompleteOption(t, occurenceAdd.venue, venueName);
+
+  await t.typeText(occurenceAdd.capacityOverride, occurence.capacity);
 };
 
 export const createNew = async (
