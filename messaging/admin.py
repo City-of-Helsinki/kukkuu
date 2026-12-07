@@ -37,6 +37,7 @@ class MessageAdmin(AuditlogAdminViewAccessLogMixin, TranslatableAdmin):
         "get_recipient_count",
     )
     list_filter = ("protocol", "sent_at", "created_at", "updated_at")
+    autocomplete_fields = ("event", "occurrences")
     readonly_fields = ("get_recipient_count", "created_at", "updated_at")
     search_fields = (
         "translations__subject",
@@ -47,7 +48,13 @@ class MessageAdmin(AuditlogAdminViewAccessLogMixin, TranslatableAdmin):
     ordering = ["-id"]
 
     def get_queryset(self, request):
-        return super().get_queryset(request).annotate(Count("occurrences"))
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("project")
+            .prefetch_related("translations", "project__translations")
+            .annotate(Count("occurrences"))
+        )
 
     @admin.display(description=_("subject"))
     def get_subject_with_fallback(self, obj):
