@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import GroupAdmin as DjangoGroupAdmin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.contrib.auth.models import Group
+from django.db.models import Count
 from django.http import HttpResponse
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
@@ -34,6 +35,10 @@ class RelationshipInline(admin.TabularInline):
     extra = 0
     fields = ("child", "type", "created_at")
     readonly_fields = ("created_at",)
+    autocomplete_fields = ("child",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("child")
 
     def has_change_permission(self, request, obj=None):
         return False
@@ -51,6 +56,14 @@ class LanguagesSpokenAtHomeInline(admin.TabularInline):
     extra = 0
     verbose_name = _("Language spoken at home")
     verbose_name_plural = _("Languages spoken at home")
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("language")
+            .prefetch_related("language__translations")
+        )
 
 
 def _generate_children_event_history_markdown(
@@ -106,6 +119,8 @@ class GuardianAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
         "user__username",
     )
     exclude = ("languages_spoken_at_home",)
+    autocomplete_fields = ("user",)
+    list_select_related = ("user",)
     form = GuardianForm
     inlines = (RelationshipInline, LanguagesSpokenAtHomeInline)
     list_filter = (
@@ -194,6 +209,7 @@ class UserAdmin(
     )
     readonly_fields = ("uuid",)
     autocomplete_fields = ["organisations"]
+    list_select_related = ("guardian",)
     list_filter = (
         ("guardian", admin.EmptyFieldListFilter),
         "is_staff",
@@ -222,6 +238,9 @@ class UserInline(admin.StackedInline):
     extra = 0
     autocomplete_fields = ("user",)
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("user")
+
 
 @admin.register(Group)
 class GroupAdmin(
@@ -231,6 +250,13 @@ class GroupAdmin(
     list_display = ("name", "get_user_count")
     inlines = (UserInline,)
 
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(user_count=Count("user", distinct=True))
+        )
+
     @admin.display(description=_("User count"))
     def get_user_count(self, obj):
-        return obj.user_set.count()
+        return obj.user_count
