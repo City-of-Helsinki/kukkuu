@@ -115,6 +115,7 @@ from kukkuu.views import SentryGraphQLView
 from languages.models import Language
 from languages.services import LanguageService
 from notification_importers.notification_importer import NotificationFileImporter
+from organisations.factories import OrganisationFactory
 from projects.factories import ProjectFactory
 from projects.models import Project, ProjectPermission
 from subscriptions.factories import FreeSpotNotificationSubscriptionFactory
@@ -3334,6 +3335,106 @@ def test_import_ticket_system_passwords_invalid_permissions(guardian_api_client)
         },
     )
     assert_match_error_code(executed, PERMISSION_DENIED_ERROR)
+
+
+def test_import_ticket_system_passwords_other_organisation_denied(
+    project_user_api_client,
+):
+    """
+    A project user cannot import passwords into an event belonging to another
+    organisation.
+    """
+    other_org = OrganisationFactory(name="Other Organisation")
+    published_event = EventFactory(
+        ticket_system=Event.TICKETMASTER,
+        organisation=other_org,
+        published_at=now(),
+    )
+    executed = project_user_api_client.execute(
+        IMPORT_TICKET_SYSTEM_PASSWORDS_MUTATION,
+        variables={
+            "input": {
+                "eventId": get_global_id(published_event),
+                "passwords": ["secret-coupon"],
+            }
+        },
+    )
+    assert_match_error_code(executed, PERMISSION_DENIED_ERROR)
+    assert TicketSystemPassword.objects.count() == 0
+
+    unpublished_event = EventFactory(
+        ticket_system=Event.TICKETMASTER,
+        organisation=other_org,
+        published_at=None,
+    )
+    executed = project_user_api_client.execute(
+        IMPORT_TICKET_SYSTEM_PASSWORDS_MUTATION,
+        variables={
+            "input": {
+                "eventId": get_global_id(unpublished_event),
+                "passwords": ["secret-coupon"],
+            }
+        },
+    )
+    assert_match_error_code(executed, OBJECT_DOES_NOT_EXIST_ERROR)
+    assert TicketSystemPassword.objects.count() == 0
+
+
+def test_import_ticket_system_passwords_other_project_denied(
+    project_user_api_client,
+):
+    """
+    A project user cannot import passwords into a published event belonging to
+    another project.
+    """
+    other_project = ProjectFactory(year=2030)
+    published_event = EventFactory(
+        ticket_system=Event.TICKETMASTER,
+        project=other_project,
+        published_at=now(),
+    )
+    executed = project_user_api_client.execute(
+        IMPORT_TICKET_SYSTEM_PASSWORDS_MUTATION,
+        variables={
+            "input": {
+                "eventId": get_global_id(published_event),
+                "passwords": ["secret-coupon"],
+            }
+        },
+    )
+    assert_match_error_code(executed, PERMISSION_DENIED_ERROR)
+    assert TicketSystemPassword.objects.count() == 0
+
+
+def test_import_ticket_system_passwords_system_admin_other_organisation_allowed(
+    project_user_api_client,
+):
+    """
+    A system administrator with project admin permission can import passwords
+    into an event belonging to another organisation.
+    """
+    project_user_api_client.user.is_staff = True
+    project_user_api_client.user.save(update_fields=["is_staff"])
+
+    other_org = OrganisationFactory(name="Other Organisation")
+    event = EventFactory(
+        ticket_system=Event.TICKETMASTER,
+        organisation=other_org,
+        published_at=now(),
+    )
+    executed = project_user_api_client.execute(
+        IMPORT_TICKET_SYSTEM_PASSWORDS_MUTATION,
+        variables={
+            "input": {
+                "eventId": get_global_id(event),
+                "passwords": ["secret-coupon"],
+            }
+        },
+    )
+    assert executed["data"]["importTicketSystemPasswords"]["passwords"] == [
+        "secret-coupon"
+    ]
+    assert TicketSystemPassword.objects.filter(event=event).count() == 1
 
 
 def _assign_ticket_system_password(client, event, child) -> dict:
