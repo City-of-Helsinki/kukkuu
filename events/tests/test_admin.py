@@ -1024,3 +1024,92 @@ def test_occurrence_admin_changelist_queries_scale_o1(admin_client):
         assert admin_client.get(url).status_code == 200
 
     assert len(scaled) == len(baseline)
+
+
+def _select_queries(queries):
+    return [q for q in queries if q["sql"].lstrip().upper().startswith("SELECT")]
+
+
+@pytest.mark.django_db
+def test_event_group_admin_change_and_list_queries_scale_o1(admin_client):
+    project = ProjectFactory()
+    group = EventGroupFactory(project=project)
+    EventFactory(project=project, event_group=group)
+
+    change_url = reverse("admin:events_eventgroup_change", args=[quote(group.pk)])
+    list_url = reverse("admin:events_eventgroup_changelist")
+
+    assert admin_client.get(change_url).status_code == 200
+    assert admin_client.get(list_url).status_code == 200
+
+    with CaptureQueriesContext(connection) as change_baseline:
+        assert admin_client.get(change_url).status_code == 200
+    with CaptureQueriesContext(connection) as list_baseline:
+        assert admin_client.get(list_url).status_code == 200
+
+    EventFactory.create_batch(5, project=project, event_group=group)
+    EventGroupFactory.create_batch(4, project=project)
+
+    with CaptureQueriesContext(connection) as change_scaled:
+        assert admin_client.get(change_url).status_code == 200
+    with CaptureQueriesContext(connection) as list_scaled:
+        assert admin_client.get(list_url).status_code == 200
+
+    assert len(change_scaled) == len(change_baseline)
+    assert len(list_scaled) == len(list_baseline)
+
+
+@pytest.mark.django_db
+def test_enrolment_admin_changelist_select_queries_scale_o1(admin_client):
+    from children.factories import ChildFactory
+
+    project = ProjectFactory()
+    event = EventFactory(project=project)
+    occ = OccurrenceFactory(event=event)
+    EnrolmentFactory(occurrence=occ, child=ChildFactory(project=project))
+    url = reverse("admin:events_enrolment_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    for _i in range(5):
+        EnrolmentFactory(
+            occurrence=OccurrenceFactory(event=EventFactory(project=project)),
+            child=ChildFactory(project=project),
+        )
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(_select_queries(scaled)) == len(_select_queries(baseline))
+
+
+@pytest.mark.django_db
+def test_ticket_system_password_admin_changelist_select_queries_scale_o1(admin_client):
+    from children.factories import ChildWithGuardianFactory
+    from events.factories import TicketSystemPasswordFactory
+
+    project = ProjectFactory()
+    event = EventFactory(project=project)
+    TicketSystemPasswordFactory(
+        event=event, child=ChildWithGuardianFactory(project=project)
+    )
+    url = reverse("admin:events_ticketsystempassword_changelist")
+
+    assert admin_client.get(url).status_code == 200
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert admin_client.get(url).status_code == 200
+
+    # Reuse same event so sidebar event list_filter choices stay fixed
+    for _i in range(5):
+        TicketSystemPasswordFactory(
+            event=event, child=ChildWithGuardianFactory(project=project)
+        )
+
+    with CaptureQueriesContext(connection) as scaled:
+        assert admin_client.get(url).status_code == 200
+
+    assert len(_select_queries(scaled)) == len(_select_queries(baseline))
