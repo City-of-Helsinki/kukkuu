@@ -27,6 +27,7 @@ class VerificationTokenAdmin(AuditlogAdminViewAccessLogMixin, admin.ModelAdmin):
     )
     list_display_links = ("key",)
     list_filter = ("created_at", "is_active", "verification_type", "content_type")
+    list_select_related = ("content_type", "user", "user__guardian")
     autocomplete_fields = ("user",)
     date_hierarchy = "created_at"
     search_fields = (
