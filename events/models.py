@@ -299,7 +299,9 @@ class EventGroup(
             *args, **kwargs
         )
 
-    def publish(self, *, registration_opens_at, send_notifications=True):
+    def publish(
+        self, *, registration_opens_at, send_notifications=True, published_at=None
+    ):
         """
         Publish the event group and its unpublished events.
 
@@ -320,14 +322,15 @@ class EventGroup(
                 "All events are not ready for event group publishing.",
                 code=EVENT_GROUP_NOT_READY_FOR_PUBLISHING_ERROR,
             )
-        validate_registration_opens_at(registration_opens_at)
+        published_at = timezone.now() if published_at is None else published_at
+        validate_registration_opens_at(registration_opens_at, now=published_at)
 
         with transaction.atomic():
-            self.published_at = timezone.now()
+            self.published_at = published_at
             self.save()
 
             for event in unpublished_events:
-                event._mark_published(registration_opens_at)
+                event._mark_published(registration_opens_at, published_at=published_at)
             logger.debug(
                 "The atomic transaction to mark events of the group published "
                 "has now finished."
@@ -674,11 +677,14 @@ class Event(
         )
         notification_service.send_event_notifications_to_guardians(*args, **kwargs)
 
-    def publish(self, *, registration_opens_at, send_notifications=True):
+    def publish(
+        self, *, registration_opens_at, send_notifications=True, published_at=None
+    ):
         from events.services import validate_registration_opens_at
 
-        validate_registration_opens_at(registration_opens_at)
-        self._mark_published(registration_opens_at)
+        published_at = timezone.now() if published_at is None else published_at
+        validate_registration_opens_at(registration_opens_at, now=published_at)
+        self._mark_published(registration_opens_at, published_at=published_at)
 
         if send_notifications:
             self._send_event_notifications_to_guardians_in_background(
@@ -687,7 +693,7 @@ class Event(
                 list(self.project.children.all()),
             )
 
-    def _mark_published(self, registration_opens_at):
+    def _mark_published(self, registration_opens_at, *, published_at=None):
         """
         Mark the event published without validating the registration opening time
         or sending notifications.
@@ -696,7 +702,7 @@ class Event(
             for occurrence in self.occurrences.all():
                 occurrence.clean()
 
-            self.published_at = timezone.now()
+            self.published_at = timezone.now() if published_at is None else published_at
             self.registration_opens_at = registration_opens_at
             self.save()
 
