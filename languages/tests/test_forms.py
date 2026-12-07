@@ -2,6 +2,7 @@ import pytest
 from django.forms import modelform_factory
 
 import children.admin
+import events.admin
 import users.admin
 from children.factories import ChildFactory
 from languages.models import Language
@@ -54,3 +55,33 @@ def test_inline_form_keeps_already_linked_language_available(languages):
     form = get_form_class(inline_class)(instance=link)
 
     assert speechless in form.fields["language"].queryset
+
+
+@pytest.mark.parametrize(
+    "inline_class",
+    [
+        children.admin.LanguagesSpokenAtHomeInline,
+        users.admin.LanguagesSpokenAtHomeInline,
+        events.admin.OccurrenceLanguageInline,
+    ],
+)
+def test_inline_form_prefetches_language_translations(
+    inline_class, languages, django_assert_num_queries
+):
+    form_class = get_form_class(inline_class)
+
+    with django_assert_num_queries(2):
+        str(form_class()["language"])
+
+    for i in range(5):
+        lang = Language.objects.create(
+            alpha_3_code=f"q{i}a",
+            can_be_spoken_at_home=True,
+            can_be_occurrence_language=True,
+        )
+        lang.set_current_language("fi")
+        lang.name = f"Kieli {i}"
+        lang.save()
+
+    with django_assert_num_queries(2):
+        str(form_class()["language"])
