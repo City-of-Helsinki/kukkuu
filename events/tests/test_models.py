@@ -902,6 +902,63 @@ def test_event_publish_invalid_registration_opens_at(past):
 
 
 @pytest.mark.django_db
+def test_event_publish_uses_consistent_timestamp(monkeypatch):
+    """Publishing with registration_opens_at == now succeeds even if clock advances."""
+    base_time = now()
+    event = EventFactory(published_at=None, registration_opens_at=None)
+
+    call_count = 0
+
+    def advancing_now():
+        nonlocal call_count
+        current = base_time + timedelta(seconds=call_count * 5)
+        call_count += 1
+        return current
+
+    monkeypatch.setattr("events.models.timezone.now", advancing_now)
+
+    event.publish(registration_opens_at=base_time, send_notifications=False)
+
+    event.refresh_from_db()
+    assert event.published_at == base_time
+    assert event.registration_opens_at == base_time
+
+
+@pytest.mark.django_db
+def test_event_group_publish_uses_consistent_timestamp(monkeypatch):
+    """Publishing an event group uses one timestamp for the group and all its events."""
+    base_time = now()
+    event_group = EventGroupFactory(published_at=None)
+    event_1 = EventFactory(
+        event_group=event_group, published_at=None, registration_opens_at=None
+    )
+    event_2 = EventFactory(
+        event_group=event_group, published_at=None, registration_opens_at=None
+    )
+
+    call_count = 0
+
+    def advancing_now():
+        nonlocal call_count
+        current = base_time + timedelta(seconds=call_count * 5)
+        call_count += 1
+        return current
+
+    monkeypatch.setattr("events.models.timezone.now", advancing_now)
+
+    event_group.publish(registration_opens_at=base_time, send_notifications=False)
+
+    event_group.refresh_from_db()
+    event_1.refresh_from_db()
+    event_2.refresh_from_db()
+    assert event_group.published_at == base_time
+    assert event_1.published_at == base_time
+    assert event_2.published_at == base_time
+    assert event_1.registration_opens_at == base_time
+    assert event_2.registration_opens_at == base_time
+
+
+@pytest.mark.django_db
 def test_event_group_initial_publish_sets_registration_opens_at_to_unpublished_events(
     past, future
 ):

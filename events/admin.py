@@ -10,6 +10,7 @@ from django.db import transaction
 from django.forms import BaseInlineFormSet, ModelMultipleChoiceField
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from parler.admin import TranslatableAdmin
@@ -43,9 +44,13 @@ class RegistrationOpensAtForm(forms.Form):
         label=_("registration opens at"), widget=AdminSplitDateTime()
     )
 
+    def __init__(self, *args, now=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._now = now
+
     def clean_registration_opens_at(self):
         registration_opens_at = self.cleaned_data["registration_opens_at"]
-        validate_registration_opens_at(registration_opens_at)
+        validate_registration_opens_at(registration_opens_at, now=self._now)
         return registration_opens_at
 
 
@@ -60,7 +65,10 @@ class PublishActionMixin:
     @admin.action(description=_("Publish selected %(verbose_name_plural)s"))
     def publish(self, request, queryset) -> TemplateResponse | None:
         is_apply = "apply" in request.POST
-        form = RegistrationOpensAtForm(request.POST if is_apply else None)
+        published_at = timezone.now() if is_apply else None
+        form = RegistrationOpensAtForm(
+            request.POST if is_apply else None, now=published_at
+        )
         if not form.is_valid():
             return TemplateResponse(
                 request,
@@ -82,7 +90,8 @@ class PublishActionMixin:
         for obj in queryset:
             try:
                 obj.publish(
-                    registration_opens_at=form.cleaned_data["registration_opens_at"]
+                    registration_opens_at=form.cleaned_data["registration_opens_at"],
+                    published_at=published_at,
                 )
                 success_count += 1
             except ValidationError as e:
