@@ -1,6 +1,8 @@
+import { Selector } from "testcafe";
 import { screen } from "@testing-library/testcafe";
 import { envUrl } from "../utils/settings";
 import getDropdownOption from "../utils/getDropdownOption";
+import selectAutocompleteOption from "../utils/selectAutocompleteOption";
 
 export const message = {
   subject: `Message  ${new Date().toUTCString()}`,
@@ -16,7 +18,7 @@ export const messageAdd = {
   body: screen.getByLabelText("Body plain text:"),
   project: screen.getByLabelText("Project:"),
   recipientSelection: screen.getByLabelText("Recipient selection:"),
-  event: screen.getByLabelText("Event:"),
+  event: Selector(".field-event .select2-selection"),
 };
 
 export const route = (subject: string) =>
@@ -29,9 +31,6 @@ export const fillFormAdd = async (
   projectName: string | RegExp,
   eventName: string
 ) => {
-  const eventOption = messageAdd.event.find("option");
-  const eventRegexp = new RegExp(eventName, "i");
-
   await t
     .click(messageAdd.project)
     .click(getDropdownOption(projectName))
@@ -42,9 +41,9 @@ export const fillFormAdd = async (
       messageAdd.recipientSelection
         .find("option")
         .withAttribute("value", message.recipientSelection)
-    )
-    .click(messageAdd.event)
-    .click(eventOption.withText(eventRegexp));
+    );
+
+  await selectAutocompleteOption(t, messageAdd.event, eventName);
 };
 
 // create new message
