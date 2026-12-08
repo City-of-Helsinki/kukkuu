@@ -166,24 +166,25 @@ class EventGroup(
         Requires project publish rights AND (system admin OR membership in the
         organisations of all unpublished events that will be published).
         """
-        if not user or not user.is_authenticated:
-            return False
-        if not user.can_publish_in_project(self.project):
+        if (
+            not user
+            or not user.is_authenticated
+            or not user.can_publish_in_project(self.project)
+        ):
             return False
         if user.is_system_administrator:
             return True
 
         unpublished_events = self.events.unpublished()
-        if not unpublished_events.exists():
-            return True
-
         if user_organisation_ids is not None:
-            return not unpublished_events.exclude(
+            excluded = unpublished_events.exclude(
                 organisation_id__in=user_organisation_ids
-            ).exists()
-        return not unpublished_events.exclude(
-            organisation__in=user.organisations.all()
-        ).exists()
+            )
+        else:
+            excluded = unpublished_events.exclude(
+                organisation__in=user.organisations.all()
+            )
+        return not excluded.exists()
 
     def _get_enrolment_year(self) -> Optional[int]:
         """
@@ -569,6 +570,13 @@ class Event(
         ):
             self.occurrences.send_free_spot_notifications_if_needed()
 
+    def _is_user_in_organisation(
+        self, user, user_organisation_ids: Optional[set] = None
+    ) -> bool:
+        if user_organisation_ids is not None:
+            return self.organisation_id in user_organisation_ids
+        return user.organisations.filter(id=self.organisation_id).exists()
+
     def can_user_administer(
         self, user, user_organisation_ids: Optional[set] = None
     ) -> bool:
@@ -577,15 +585,15 @@ class Event(
         Requires project admin rights AND (system admin OR membership in the event's
         organisation).
         """
-        if not user or not user.is_authenticated:
+        if (
+            not user
+            or not user.is_authenticated
+            or not user.can_administer_project(self.project)
+        ):
             return False
-        if not user.can_administer_project(self.project):
-            return False
-        if user.is_system_administrator:
-            return True
-        if user_organisation_ids is not None:
-            return self.organisation_id in user_organisation_ids
-        return user.organisations.filter(id=self.organisation_id).exists()
+        return user.is_system_administrator or self._is_user_in_organisation(
+            user, user_organisation_ids
+        )
 
     def can_user_publish(
         self, user, user_organisation_ids: Optional[set] = None
@@ -595,15 +603,15 @@ class Event(
         Requires project publish rights AND (system admin OR membership in the event's
         organisation).
         """
-        if not user or not user.is_authenticated:
+        if (
+            not user
+            or not user.is_authenticated
+            or not user.can_publish_in_project(self.project)
+        ):
             return False
-        if not user.can_publish_in_project(self.project):
-            return False
-        if user.is_system_administrator:
-            return True
-        if user_organisation_ids is not None:
-            return self.organisation_id in user_organisation_ids
-        return user.organisations.filter(id=self.organisation_id).exists()
+        return user.is_system_administrator or self._is_user_in_organisation(
+            user, user_organisation_ids
+        )
 
     def _get_enrolment_year(self) -> Optional[int]:
         """
@@ -1172,22 +1180,21 @@ class Occurrence(TimestampedModel, SerializableMixin):
 
         :return: None if the child can enrol, otherwise the reason why not.
         """
-        if reason := self.event.get_enrolment_denied_reason(child):
+        reason = self.event.get_enrolment_denied_reason(child)
+        if reason is not None:
             return reason
 
         if not self.has_free_seats(requested_seats):
-            return EnrolmentDeniedReason.OCCURRENCE_FULL
-
-        if self.time < timezone.now():
-            return EnrolmentDeniedReason.PAST_OCCURRENCE
-
-        if (
+            reason = EnrolmentDeniedReason.OCCURRENCE_FULL
+        elif self.time < timezone.now():
+            reason = EnrolmentDeniedReason.PAST_OCCURRENCE
+        elif (
             child.get_enrolment_count(year=year_of(self.time))
             >= self.event.project.enrolment_limit
         ):
-            return EnrolmentDeniedReason.YEARLY_ENROLMENT_LIMIT_REACHED
+            reason = EnrolmentDeniedReason.YEARLY_ENROLMENT_LIMIT_REACHED
 
-        return None
+        return reason
 
     def can_child_enroll(self, child: Child) -> bool:
         """Check if the child can enroll to this occurrence."""
