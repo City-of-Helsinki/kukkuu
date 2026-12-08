@@ -141,13 +141,12 @@ class ExportCsvMixin:
             else:
                 # If the field is a regular field, get the verbose name from the model
                 field = self.model._meta.get_field(field_name)
-            if hasattr(field, "verbose_name"):
-                if field.verbose_name:
-                    return field.verbose_name
+            if hasattr(field, "verbose_name") and field.verbose_name:
+                return field.verbose_name
             return field.name
 
-        except Exception as e:
-            logger.error(f"Error getting verbose name for field '{field_name}': {e}")
+        except Exception:
+            logger.exception(f"Error getting verbose name for field '{field_name}'")
             return field_name
 
 

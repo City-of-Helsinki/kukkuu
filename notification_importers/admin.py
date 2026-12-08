@@ -25,7 +25,7 @@ class NotificationTemplateAdminWithImporter(NotificationTemplateAdmin):
     actions = ("update_selected",)
     ordering = ("type",)
     change_list_template = "notification_change_list.html"
-    importer: AbstractNotificationImporter = None
+    importer: AbstractNotificationImporter | None = None
 
     def changelist_view(self, request, *args, **kwargs):
         try:
