@@ -2,42 +2,39 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Invitation for Culture Kid!</title>
+    <title>An invitation for a Helsinki Culture Kid!</title>
   </head>
   <body>
-    <h1>Greetings, Culture Kid!</h1>
+    <h1>Hello Helsinki Culture Kid!</h1>
 
     <p>{{ event.description }}</p>
 
     <p>
-      Sign up in our service:
-      <a href="{{ event_url }}">Sign up</a>
+      Book your places:<br />
+      <a href="{{ event_url }}">Book your places</a>
     </p>
 
-    <h2>Culture Kids</h2>
     <p>
-      Culture Kids is a programme that pairs children living in Helsinki with a
-      sponsor from the world of arts and culture. All of the city's little ones
-      born in or after 2020 are invited to join. The Culture Kids sponsor
-      invites the children and a member of their family to at least two events
-      every year. The events support children's development and promote the
-      wellbeing of the entire family. The sponsorship continues until the child
-      starts primary school. All events are free-of-charge for the children
-      participating in the programme. The Culture Kids programme is arranged by
-      the City of Helsinki Culture and Leisure Division.
+      Helsinki Culture Kids offers children aged 0–6 living in Helsinki at least
+      two free arts and cultural events every year. Children attend the events
+      with a close adult. Other family members can also join some events. Check
+      the event details to see how many people can attend and always book a
+      place for everyone attending, including babies.
     </p>
+
+    <p>Welcome to enjoy cultural experiences together!</p>
 
     {% if is_sending_email %}
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsinki Culture Kids<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
 
     {% if unsubscribe_url %}
     <p>
-      I no longer want to receive email about the publication of events:
+      I no longer wish to receive notifications about newly published Helsinki
+      Culture Kids events:
       <a href="{{unsubscribe_url}}">Unsubscribe</a>
     </p>
     {% endif %}

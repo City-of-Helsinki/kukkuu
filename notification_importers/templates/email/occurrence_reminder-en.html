@@ -2,37 +2,67 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Reminder: {{ event.name }}</title>
+    <title>Reminder: {{ event.name }} is coming up</title>
   </head>
   <body>
+    <h1>Your event is coming up!</h1>
+
     <p>
-      You have signed up for {{ event.name }}, {{
-      localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }}. The venue is
-      {{ occurrence.venue.name }} at {{ occurrence.venue.address }}, we are
-      looking forward to seeing you there!
+      We look forward to seeing you soon! Here are the key details for your
+      upcoming event.
+    </p>
+
+    <h2>{{ event.name }}</h2>
+
+    <p>
+      <strong>Date and time</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }}
+    </p>
+
+    <p>
+      <strong>Venue</strong><br />
+      {{ occurrence.venue.name }}<br />
+      {{ occurrence.venue.address }}
+    </p>
+
+    <p>
+      <strong>Registered child</strong><br />
+      {{ child.name }}
+    </p>
+
+    <p>
+      <strong>Number of places booked</strong><br />
+      {{ enrolment.total_seats }}
+    </p>
+
+    <p>{{ event.description }}</p>
+
+    <p>
+      <a href="{{ occurrence_url }}">Event details</a>
     </p>
 
     <h2>Admission ticket</h2>
     <p>
-      Attached to this message is a QR code which is the ticket for the event.
-      Take the QR code with you and show it when you arrive at the event.
+      A QR code is attached to this message and serves as your admission ticket
+      to the event. Bring the QR code and show it when you arrive.
     </p>
 
-    <h2>Cancellation of participation</h2>
+    <h2>If you can no longer attend</h2>
     <p>
-      If you are unable to attend the event, please cancel your participation on
-      the event page. From August 2025, you must cancel at least 48 hours before
-      the event.<br />
-      <a href="{{ occurrence_url }}">Cancel enrolment</a>.
+      If your plans change and you cannot attend, please remember to cancel your
+      registration. This allows another family to take the available places.
+    </p>
+    <p>
+      You must cancel your registration at least 24 hours before the event.<br />
+      <a href="{{ occurrence_url }}">Cancel registration</a>
     </p>
 
     <p>See you soon!</p>
 
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsinki Culture Kids<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

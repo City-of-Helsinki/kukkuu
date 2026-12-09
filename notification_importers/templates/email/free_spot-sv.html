@@ -2,30 +2,32 @@
 <html lang="sv">
   <head>
     <meta charset="utf-8" />
-    <title>Plats frigjorts: {{ event.name }}</title>
+    <title>En plats har blivit ledig till {{ event.name }}</title>
   </head>
   <body>
+    <p>Hej!</p>
+
+    <p>En plats har blivit ledig till evenemanget {{ event.name }}.</p>
+
     <p>
-      En plats till {{ event.name }} {{
-      localtime(occurrence.time).strftime('%d.%m.%Y kl %H.%M') }} har blivit
-      ledig.
+      <strong>Tidpunkt</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y kl. %H.%M') }}
     </p>
 
     <p>
-      Anmäl dig på:
-      <a href="{{ occurrence_enrol_url }}">Anmäl dig</a>
+      <strong>Anmäl er:</strong><br />
+      <a href="{{ occurrence_enrol_url }}">Anmäl er</a>
     </p>
 
     <p>
-      Vi skickar info om den lediga platsen till alla som har prenumererar på
-      anmälan. Lediga platser kommer att gå för dem som anmäler sig först.
+      Vi skickar information om den lediga platsen till alla som har beställt en
+      avisering om evenemanget. Platserna tilldelas i anmälningsordning.
     </p>
 
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingfors kulturbarn<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

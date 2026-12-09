@@ -27,8 +27,10 @@ from events.factories import (
 )
 from events.models import Enrolment, Event, EventGroup, Occurrence
 from events.notification_service import (
+    send_enrolment_creation_notification,
     send_event_group_notifications_to_guardians,
     send_event_notifications_to_guardians,
+    send_event_reminder_notification,
 )
 from events.notifications import NotificationType
 from events.tests.mutations import (
@@ -740,8 +742,8 @@ def test_send_event_published_notification_includes_email_footer(
 
     assert len(mail.outbox) == 1
     sent_mail = mail.outbox[0]
-    assert "kummilapset.hel.fi" in sent_mail.body
-    assert "kulttuurin.kummilapset@hel.fi" in sent_mail.body
+    assert "kulttuurilapset.hel.fi" in sent_mail.body
+    assert "kulttuurilapset@hel.fi" in sent_mail.body
     assert expected_unsubscribe in sent_mail.body
 
 
@@ -775,8 +777,8 @@ def test_send_event_group_published_notification_includes_email_footer(
 
     assert len(mail.outbox) == 1
     sent_mail = mail.outbox[0]
-    assert "kummilapset.hel.fi" in sent_mail.body
-    assert "kulttuurin.kummilapset@hel.fi" in sent_mail.body
+    assert "kulttuurilapset.hel.fi" in sent_mail.body
+    assert "kulttuurilapset@hel.fi" in sent_mail.body
     assert expected_unsubscribe in sent_mail.body
     expected_url = get_event_group_ui_url(event_group, child, language)
     assert any(expected_url in content for content, _ in sent_mail.alternatives)
@@ -1350,3 +1352,65 @@ def test_event_notification_is_sent_when_event_is_deleted_during_sending(
     )
 
     assert len(mail.outbox) == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "language,expected_cancellation_deadline",
+    [
+        ("fi", "24 tuntia"),
+        ("sv", "24 timmar"),
+        ("en", "24 hours"),
+    ],
+)
+@pytest.mark.parametrize(
+    "sender_fn",
+    [
+        send_enrolment_creation_notification,
+        send_event_reminder_notification,
+    ],
+)
+def test_enrolment_and_reminder_templates_include_child_seats_and_description(
+    project,
+    mock_user_create_subscriptions_management_auth_token,
+    language,
+    expected_cancellation_deadline,
+    sender_fn,
+):
+    NotificationFileImporter().create_missing_notifications()
+
+    event = EventFactory(
+        project=project,
+        participants_per_invite=Event.FAMILY,
+        published_at=now(),
+    )
+    with translation.override(language):
+        event.set_current_language(language)
+        event.description = f"Event description in {language}"
+        event.save()
+
+    occurrence = OccurrenceFactory(event=event, time=now() + timedelta(days=7))
+    child = ChildWithGuardianFactory(
+        name="Aino Kulttuurilapsi",
+        project=project,
+        relationship__guardian__language=language,
+        relationship__guardian__has_accepted_communication=True,
+    )
+    enrolment = EnrolmentFactory(
+        child=child,
+        occurrence=occurrence,
+        extra_children_count=1,
+        extra_guardians_count=1,
+    )
+
+    mail.outbox.clear()
+    sender_fn(enrolment)
+
+    assert len(mail.outbox) == 1
+    sent_mail = mail.outbox[0]
+    assert "Aino Kulttuurilapsi" in sent_mail.body
+    assert str(enrolment.total_seats) in sent_mail.body
+    assert f"Event description in {language}" in sent_mail.body
+    assert expected_cancellation_deadline in sent_mail.body
+    assert "kulttuurilapset.hel.fi" in sent_mail.body
+    assert "kulttuurilapset@hel.fi" in sent_mail.body
