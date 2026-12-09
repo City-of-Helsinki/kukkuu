@@ -2,42 +2,42 @@
 <html lang="sv">
   <head>
     <meta charset="utf-8" />
-    <title>Inbjudan för Kulturens fadderbarn!</title>
+    <title>Inbjudan till ett Helsingfors kulturbarn!</title>
   </head>
   <body>
-    <h1>Bästa Kulturens fadderbarn!</h1>
+    <h1>Hej Helsingfors kulturbarn!</h1>
 
     <p>{{ event_group.description }}</p>
 
     {% if event_group_url is defined and event_group_url %}
     <p>
-      Anmäl dig och läs mer på:
-      <a href="{{ event_group_url }}">Anmäl dig</a>
+      Läs mer om evenemangen och anmäl er:<br />
+      <a href="{{ event_group_url }}">Anmälan</a>
     </p>
     {% endif %}
 
-    <h2>Kulturens fadderbarn</h2>
     <p>
-      Alla barn i Helsingfors som är födda 2020 och därefter har en egen
-      kulturfadder. Kulturfaddern bjuder in barnet till minst två evenemang per
-      år. Evenemangen planeras så att de passar barnets utvecklingsnivå, och de
-      stöder hela familjens välmående. Fadderskapet fortsätter tills barnet
-      börjar skolan. Evenemangen är avgiftsfria för familjerna. Tjänsten
-      Kulturens fadderbarn förvaltas av Kultur- och fritidssektorn i Helsingfors
-      stad.
+      Helsingfors kulturbarn erbjuder barn i åldern 0–6 år som bor i Helsingfors
+      minst två avgiftsfria konst- och kulturevenemang varje år. Barnet deltar
+      tillsammans med en närstående vuxen. Till vissa evenemang kan även andra
+      familjemedlemmar anmälas. Kontrollera hur många personer som kan delta i
+      evenemanget och boka alltid en plats för alla som följer med, även
+      spädbarn.
     </p>
+
+    <p>Välkomna att uppleva kultur tillsammans!</p>
 
     {% if is_sending_email %}
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingfors kulturbarn<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
 
     {% if unsubscribe_url %}
     <p>
-      Jag vill inte ha några fler meddelanden om publicering av evenemang:
+      Jag vill inte längre få meddelanden om nya evenemang inom Helsingfors
+      kulturbarn:
       <a href="{{unsubscribe_url}}">Avsluta prenumerationen</a>
     </p>
     {% endif %}

@@ -2,37 +2,66 @@
 <html lang="sv">
   <head>
     <meta charset="utf-8" />
-    <title>Bekräftelse för din anmälan till {{ event.name }}</title>
+    <title>Din anmälan är bekräftad: {{ event.name }}</title>
   </head>
   <body>
+    <h1>Varmt välkomna till evenemanget!</h1>
+
     <p>
-      Tack för din anmälan till {{ event.name }}, {{
-      localtime(occurrence.time).strftime('%d.%m.%Y på %H.%M') }}. Lokalen är {{
-      occurrence.venue.name }}, {{ occurrence.venue.address }}, välkomna! Du
-      hittar uppgifterna om ditt evenemang genom att logga in på tjänsten
-      Kulturens fadderbarn.
+      Vad roligt att ni kommer! Era platser till {{ event.name }} är nu bokade.
+      Här hittar du de viktigaste uppgifterna om anmälan.
     </p>
 
-    <h2>Biljett till evenemanget</h2>
+    <h2>{{ event.name }}</h2>
+
     <p>
-      Bifogat till detta meddelande finns en QR-kod som är biljetten till
-      evenemanget. Ta med dig QR-koden och visa upp den när du kommer till
-      evenemanget.
+      <strong>Tid</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y kl. %H.%M') }}
     </p>
 
-    <h2>Avbokning av deltagande</h2>
     <p>
-      Om du inte kan delta i evenemanget, vänligen avboka ditt deltagande på
-      evenemangssidan. Från och med augusti 2025 måste du avboka senast 48
-      timmar före evenemanget.<br />
-      <a href="{{ occurrence_url }}">Avboka registrering</a>.
+      <strong>Plats</strong><br />
+      {{ occurrence.venue.name }}<br />
+      {{ occurrence.venue.address }}
     </p>
+
+    <p>
+      <strong>Anmält barn</strong><br />
+      {{ child.name }}
+    </p>
+
+    <p>
+      <strong>Antal bokade platser</strong><br />
+      {{ enrolment.total_seats }}
+    </p>
+
+    <p>{{ event.description }}</p>
+
+    <p>
+      <a href="{{ occurrence_url }}">Evenemangets uppgifter</a>
+    </p>
+
+    <h2>Inträdesbiljett</h2>
+    <p>
+      Till det här meddelandet bifogas en QR-kod som fungerar som er
+      inträdesbiljett till evenemanget. Ta med QR-koden och visa upp den när ni
+      kommer.
+    </p>
+
+    <h2>Om ni inte kan delta</h2>
+    <p>
+      Om era planer ändras och ni inte kan delta, kom ihåg att avboka er
+      anmälan. Då kan platserna erbjudas till en annan familj. Anmälan måste
+      avbokas senast 24 timmar före evenemanget.<br />
+      <a href="{{ occurrence_url }}">Avboka anmälan</a>
+    </p>
+
+    <p>Vi önskar er en härlig upplevelse!</p>
 
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingfors kulturbarn<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

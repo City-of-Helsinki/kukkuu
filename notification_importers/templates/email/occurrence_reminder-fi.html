@@ -2,37 +2,68 @@
 <html lang="fi">
   <head>
     <meta charset="utf-8" />
-    <title>Muistutus: {{ event.name }}</title>
+    <title>Muistutus: {{ event.name }} lähestyy</title>
   </head>
   <body>
+    <h1>Tapahtumanne lähestyy!</h1>
+
     <p>
-      Olette ilmoittautuneet {{ localtime(occurrence.time).strftime('%d.%m.%Y
-      klo %H.%M') }} järjestettävään tapahtumaan {{ event.name }}. Tapahtuman
-      paikka on {{ occurrence.venue.name }}, {{ occurrence.venue.address }},
-      tervetuloa!
+      Lämpimästi tervetuloa, pian nähdään! Tästä löydät vielä tärkeimmät tiedot
+      tulevaa tapahtumaanne varten.
+    </p>
+
+    <h2>{{ event.name }}</h2>
+
+    <p>
+      <strong>Aika</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y klo %H.%M') }}
+    </p>
+
+    <p>
+      <strong>Paikka</strong><br />
+      {{ occurrence.venue.name }}<br />
+      {{ occurrence.venue.address }}
+    </p>
+
+    <p>
+      <strong>Ilmoitettu lapsi</strong><br />
+      {{ child.name }}
+    </p>
+
+    <p>
+      <strong>Varattuja paikkoja</strong><br />
+      {{ enrolment.total_seats }}
+    </p>
+
+    <p>{{ event.description }}</p>
+
+    <p>
+      <a href="{{ occurrence_url }}">Tapahtuman tiedot</a>
     </p>
 
     <h2>Pääsylippu</h2>
     <p>
-      Tämän viestin liitteenä on QR-koodi, joka on tapahtuman pääsylippu. Ota
-      QR-koodi mukaan ja näytä se, kun saavut tapahtumaan.
+      Tämän viestin liitteenä on QR-koodi, joka toimii pääsylippunanne
+      tapahtumaan. Ota QR-koodi mukaan ja näytä se saapuessanne.
     </p>
 
-    <h2>Osallistumisen peruminen</h2>
+    <h2>Jos ette pääsekään mukaan</h2>
     <p>
-      Jos ette pääse osallistumaan tapahtumaan, peru osallistumisenne tapahtuman
-      sivulla. Elokuusta 2025 alkaen sinun tulee perua viimeistään 48 tuntia
-      ennen tapahtumaa.<br />
-      <a href="{{ occurrence_url }}">Peruuta ilmoittautuminen</a>.
+      Jos suunnitelmanne muuttuvat ettekä pääse osallistumaan, muistathan perua
+      ilmoittautumisen. Näin vapautuneet paikat voidaan tarjota toiselle
+      perheelle.
+    </p>
+    <p>
+      Ilmoittautuminen on peruttava viimeistään 24 tuntia ennen tapahtumaa.<br />
+      <a href="{{ occurrence_url }}">Peruuta ilmoittautuminen</a>
     </p>
 
     <p>Pian tavataan!</p>
 
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingin kulttuurilapset<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

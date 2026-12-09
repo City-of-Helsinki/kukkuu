@@ -2,22 +2,36 @@
 <html lang="fi">
   <head>
     <meta charset="utf-8" />
-    <title>Tapahtuman peruutus: {{ event.name }}</title>
+    <title>Tapahtuma on peruttu: {{ event.name }}</title>
   </head>
   <body>
+    <p>Hei!</p>
+
     <p>
-      Olette ilmoittautuneet {{ localtime(occurrence.time).strftime('%d.%m.%Y
-      klo %H.%M') }} järjestettävään tapahtumaan {{ event.name }}. Joudumme
-      valitettavasti perumaan tapahtuman. Jos tapahtumissa on vielä tilaa,
-      voitte ilmoittautua toiseen tapahtumaan sivustollamme. Pahoittelemme
-      teille aiheutunutta vaivaa.
+      Valitettavasti joudumme perumaan tapahtuman, johon olette ilmoittautuneet.
     </p>
 
+    <p>
+      <strong>{{ event.name }}</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y klo %H.%M') }}
+    </p>
+
+    <p>
+      Olemme pahoillamme tapahtuman peruuntumisesta ja siitä mahdollisesti
+      aiheutuvasta harmista.
+    </p>
+
+    <p>
+      Jos muissa Helsingin kulttuurilapset -tapahtumissa on vapaita paikkoja,
+      voitte ilmoittautua mukaan sivustollamme.
+    </p>
+
+    <p>Toivottavasti näemme teidät pian toisessa tapahtumassa!</p>
+
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingin kulttuurilapset<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>
