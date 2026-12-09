@@ -2,40 +2,39 @@
 <html lang="fi">
   <head>
     <meta charset="utf-8" />
-    <title>Kutsu kulttuurin kummilapselle!</title>
+    <title>Kutsu Helsingin kulttuurilapselle!</title>
   </head>
   <body>
-    <h1>Hei Kulttuurin kummilapsi!</h1>
+    <h1>Hei Helsingin kulttuurilapsi!</h1>
 
     <p>{{ event.description }}</p>
 
     <p>
-      Ilmoittaudu tästä:
+      Ilmoittaudu mukaan:<br />
       <a href="{{ event_url }}">Ilmoittaudu</a>
     </p>
 
-    <h2>Kulttuurin kummilapset</h2>
     <p>
-      Jokaisella vuonna 2020 tai sen jälkeen syntyvällä helsinkiläisellä
-      lapsella on oma kulttuurikummi. Kulttuurikummi kutsuu lapsen joka vuosi
-      vähintään kahteen tapahtumaan. Tapahtumat suunnitellaan lapsen
-      kehitysvaiheelle sopiviksi ja ne tukevat koko perheen hyvinvointia.
-      Kummius jatkuu siihen asti, kunnes lapsi aloittaa koulun. Tapahtumat ovat
-      perheille maksuttomia. Kulttuurin kummilapset -palvelua hallinnoi
-      Helsingin kulttuurin ja vapaa-ajan toimiala.
+      Helsingin kulttuurilapset tarjoaa 0–6-vuotiaille helsinkiläisille lapsille
+      joka vuosi vähintään kaksi maksutonta taide- ja kulttuuritapahtumaa
+      vuodessa. Lapsi osallistuu tapahtumiin yhdessä läheisen aikuisen kanssa.
+      Osaan tapahtumista voi ilmoittaa mukaan myös muita perheenjäseniä.
+      Tarkista osallistujamäärä tapahtuman tiedoista ja varaa aina paikka
+      kaikille mukaan tuleville, myös vauvoille.
     </p>
+
+    <p>Tervetuloa viettämään yhteisiä kulttuurihetkiä!</p>
 
     {% if is_sending_email %}
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingin kulttuurilapset<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
 
     {% if unsubscribe_url %}
     <p>
-      En halua enää viestejä kummitapahtumien julkaisusta:
+      En halua enää viestejä kulttuurilasten tapahtumien julkaisusta:
       <a href="{{unsubscribe_url}}">Peruuta viestien tilaus</a>
     </p>
     {% endif %}

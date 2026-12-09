@@ -2,22 +2,34 @@
 <html lang="sv">
   <head>
     <meta charset="utf-8" />
-    <title>Avbokning av evenemanget: {{ event.name }}</title>
+    <title>Evenemanget har ställts in: {{ event.name }}</title>
   </head>
   <body>
+    <p>Hej!</p>
+
+    <p>Tyvärr måste vi ställa in evenemanget som ni har anmält er till.</p>
+
     <p>
-      Du har anmält dig till {{ event.name }} {{
-      localtime(occurrence.time).strftime('%d.%m.%Y på %H.%M') }}. Vi är tyvärr
-      tvungna att ställa in evenemanget. Om det fortfarande finns lediga platser
-      vid evenemang kan du anmäla dig till ett annat evenemang på vår webbplats.
-      Vi ber om ursäkt för eventuella besvär detta kan orsaka.
+      <strong>{{ event.name }}</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y kl. %H.%M') }}
     </p>
 
+    <p>
+      Vi beklagar att evenemanget måste ställas in och eventuella besvär som det
+      orsakar.
+    </p>
+
+    <p>
+      Om det finns lediga platser till andra evenemang inom Helsingfors
+      kulturbarn kan ni anmäla er via vår webbplats.
+    </p>
+
+    <p>Hoppas vi ses snart på ett annat evenemang!</p>
+
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsingfors kulturbarn<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

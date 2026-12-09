@@ -2,22 +2,35 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Event cancellation: {{ event.name }}</title>
+    <title>Event cancelled: {{ event.name }}</title>
   </head>
   <body>
+    <p>Hello!</p>
+
     <p>
-      You have signed up for the {{ event.name }} scheduled for {{
-      localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }}. The event is
-      unfortunately cancelled. If there are still places available, you can
-      register for another event on our website. We apologise for the
-      inconvenience.
+      Unfortunately, we have to cancel the event you have registered for.
     </p>
 
+    <p>
+      <strong>{{ event.name }}</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }}
+    </p>
+
+    <p>
+      We apologise for the cancellation and any inconvenience it may cause.
+    </p>
+
+    <p>
+      If places are available at other Helsinki Culture Kids events, you can
+      register on our website.
+    </p>
+
+    <p>We hope to see you at another event soon!</p>
+
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsinki Culture Kids<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>

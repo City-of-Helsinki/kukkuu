@@ -261,6 +261,7 @@ def send_enrolment_creation_notification(enrolment: "Enrolment"):
         NotificationType.OCCURRENCE_ENROLMENT,
         enrolment.child,
         occurrence=enrolment.occurrence,
+        enrolment=enrolment,
         attachments=attachments,
     )
 

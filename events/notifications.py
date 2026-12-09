@@ -74,7 +74,10 @@ dummy_context.update(
     {
         NotificationType.EVENT_PUBLISHED: {**common_event_context},
         NotificationType.OCCURRENCE_FEEDBACK: {**common_occurrence_context},
-        NotificationType.OCCURRENCE_ENROLMENT: {**common_occurrence_context},
+        NotificationType.OCCURRENCE_ENROLMENT: {
+            "enrolment": enrolment,
+            **common_occurrence_context,
+        },
         NotificationType.OCCURRENCE_UNENROLMENT: {**common_occurrence_context},
         NotificationType.OCCURRENCE_CANCELLED: {**common_occurrence_context},
         NotificationType.OCCURRENCE_REMINDER: {

@@ -4685,7 +4685,7 @@ def test_event_group_invitation_message_with_notification_template(
     assert all(
         expected in invitation_message
         for expected in (
-            "Hei Kulttuurin kummilapsi!",
+            "Hei Helsingin kulttuurilapsi!",
             "Kevään 2026 kummitapahtumat ovat täällä!",
         )
     )
@@ -4693,9 +4693,9 @@ def test_event_group_invitation_message_with_notification_template(
         excluded not in invitation_message
         for excluded in (
             "Peruuta viestien tilaus",
-            "Ilmoittaudu ja lue lisää osoitteessa:",
-            "kummilapset.hel.fi",
-            "kulttuurin.kummilapset@hel.fi",
+            "Tutustu tapahtumiin ja ilmoittaudu mukaan:",
+            "kulttuurilapset.hel.fi",
+            "kulttuurilapset@hel.fi",
             "<h1>",
             "<p>",
             "<a ",
@@ -4712,18 +4712,18 @@ def test_event_group_invitation_message_with_notification_template(
     dummy_event_group_url = dummy_context.get(NotificationType.EVENT_GROUP_PUBLISHED)[
         "event_group_url"
     ]
-    assert "<h1>Hei Kulttuurin kummilapsi!</h1>" in html_message
+    assert "<h1>Hei Helsingin kulttuurilapsi!</h1>" in html_message
     assert "Kevään 2026 kummitapahtumat ovat täällä!" in html_message
     assert all(
         excluded not in html_message
         for excluded in (
             "Peruuta viestien tilaus",
-            "Ilmoittaudu ja lue lisää osoitteessa:",
+            "Tutustu tapahtumiin ja ilmoittaudu mukaan:",
             dummy_event_group_url,
             "<a ",
             "<address>",
-            "kummilapset.hel.fi",
-            "kulttuurin.kummilapset@hel.fi",
+            "kulttuurilapset.hel.fi",
+            "kulttuurilapset@hel.fi",
         )
     )
 
@@ -4743,19 +4743,19 @@ def test_event_group_invitation_message_with_notification_template(
     [
         (
             "fi",
-            "Hei Kulttuurin kummilapsi!",
+            "Hei Helsingin kulttuurilapsi!",
             "Suomenkielinen kutsukuvaus",
             "Peruuta viestien tilaus",
         ),
         (
             "sv",
-            "Bästa Kulturens fadderbarn!",
+            "Hej Helsingfors kulturbarn!",
             "Svenskspråkig inbjudningsbeskrivning",
             "Avsluta prenumerationen",
         ),
         (
             "en",
-            "Greetings Culture Kid!",
+            "Hello Helsinki Culture Kid!",
             "English invitation description",
             "Unsubscribe",
         ),
@@ -4799,8 +4799,8 @@ def test_event_group_invitation_message_follows_accept_language_header(
     assert expected_greeting in invitation_message
     assert expected_description in invitation_message
     assert excluded_unsubscribe not in invitation_message
-    assert "kummilapset.hel.fi" not in invitation_message
-    assert "kulttuurin.kummilapset@hel.fi" not in invitation_message
+    assert "kulttuurilapset.hel.fi" not in invitation_message
+    assert "kulttuurilapset@hel.fi" not in invitation_message
     assert "<p>" not in invitation_message
 
 
@@ -4883,8 +4883,8 @@ def test_published_templates_respect_is_sending_email_flag(
         language_code=language_code,
     )
     assert "<address>" in rendered_email.body_html
-    assert "kummilapset.hel.fi" in rendered_email.body_html
-    assert "kulttuurin.kummilapset@hel.fi" in rendered_email.body_text
+    assert "kulttuurilapset.hel.fi" in rendered_email.body_html
+    assert "kulttuurilapset@hel.fi" in rendered_email.body_text
     assert expected_unsubscribe in rendered_email.body_html
     assert expected_unsubscribe in rendered_email.body_text
 
@@ -4895,8 +4895,8 @@ def test_published_templates_respect_is_sending_email_flag(
         language_code=language_code,
     )
     assert "<address>" not in rendered_ui.body_html
-    assert "kummilapset.hel.fi" not in rendered_ui.body_html
-    assert "kummilapset.hel.fi" not in rendered_ui.body_text
-    assert "kulttuurin.kummilapset@hel.fi" not in rendered_ui.body_text
+    assert "kulttuurilapset.hel.fi" not in rendered_ui.body_html
+    assert "kulttuurilapset.hel.fi" not in rendered_ui.body_text
+    assert "kulttuurilapset@hel.fi" not in rendered_ui.body_text
     assert expected_unsubscribe not in rendered_ui.body_html
     assert expected_unsubscribe not in rendered_ui.body_text

@@ -2,30 +2,32 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Place available: {{ event.name }}</title>
+    <title>A place has become available for {{ event.name }}</title>
   </head>
   <body>
+    <p>Hello!</p>
+
+    <p>A place has become available for {{ event.name }}.</p>
+
     <p>
-      A place in {{ event.name }} {{
-      localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }} has become
-      available.
+      <strong>Date and time</strong><br />
+      {{ localtime(occurrence.time).strftime('%d.%m.%Y at %H.%M') }}
     </p>
 
     <p>
-      Sign up at:
-      <a href="{{ occurrence_enrol_url }}">Sign up</a>
+      <strong>Book your places:</strong><br />
+      <a href="{{ occurrence_enrol_url }}">Book your places</a>
     </p>
 
     <p>
-      Everyone subscribed for this notification will be informed as soon as a
-      place becomes available. Free places will go for those who sign up first.
+      We notify everyone who has subscribed to availability alerts for this
+      event. Places are allocated on a first-come, first-served basis.
     </p>
 
     <address>
-      <a href="https://kummilapset.hel.fi">kummilapset.hel.fi</a><br />
-      <a href="mailto:kulttuurin.kummilapset@hel.fi"
-        >kulttuurin.kummilapset@hel.fi</a
-      >
+      Helsinki Culture Kids<br />
+      <a href="https://kulttuurilapset.hel.fi">kulttuurilapset.hel.fi</a><br />
+      <a href="mailto:kulttuurilapset@hel.fi">kulttuurilapset@hel.fi</a>
     </address>
   </body>
 </html>
