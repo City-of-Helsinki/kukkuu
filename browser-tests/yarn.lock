@@ -1264,24 +1264,6 @@
     "@babel/helper-string-parser" "^7.29.7"
     "@babel/helper-validator-identifier" "^7.29.7"
 
-"@devexpress/bin-v8-flags-filter@^1.3.0":
-  version "1.3.0"
-  resolved "https://registry.yarnpkg.com/@devexpress/bin-v8-flags-filter/-/bin-v8-flags-filter-1.3.0.tgz#3069f2525c0c5fb940810e9ec10fc592c47552db"
-  integrity sha512-LWLNfYGwVJKYpmHUDoODltnlqxdEAl5Qmw7ha1+TSpsABeF94NKSWkQTTV1TB4CM02j2pZyqn36nHgaFl8z7qw==
-
-"@devexpress/callsite-record@^4.1.6":
-  version "4.1.7"
-  resolved "https://registry.yarnpkg.com/@devexpress/callsite-record/-/callsite-record-4.1.7.tgz#045ece71df8c574d7adc15c75eeaac6c6ca6c97d"
-  integrity sha512-qr3VQYc0KopduFkEY6SxaOIi1Xhm0jIWQfrxxMVboI/p2rjF/Mj/iqaiUxQQP6F3ujpW/7l0mzhf17uwcFZhBA==
-  dependencies:
-    "@types/lodash" "^4.14.72"
-    callsite "^1.0.0"
-    chalk "^2.4.0"
-    error-stack-parser "^2.1.4"
-    highlight-es "^1.0.0"
-    lodash "4.6.1 || ^4.16.1"
-    pinkie-promise "^2.0.0"
-
 "@electron/asar@^3.2.3":
   version "3.2.17"
   resolved "https://registry.yarnpkg.com/@electron/asar/-/asar-3.2.17.tgz#91d28087aad80d1a1c8cc4e667c6476edf50f949"
@@ -1474,11 +1456,6 @@
   dependencies:
     "@types/minimatch" "*"
     "@types/node" "*"
-
-"@types/lodash@^4.14.72":
-  version "4.17.13"
-  resolved "https://registry.yarnpkg.com/@types/lodash/-/lodash-4.17.13.tgz#786e2d67cfd95e32862143abe7463a7f90c300eb"
-  integrity sha512-lfx+dftrEZcdBPczf9d0Qv0x+j/rfNCMuC6OcfXmO8gkfeNAY88PgKUbvG56whcN23gc27yenwF6oJZXGFpYxg==
 
 "@types/minimatch@*":
   version "5.1.2"
@@ -1805,7 +1782,7 @@ chai@4.3.4:
     pathval "^1.1.1"
     type-detect "^4.0.5"
 
-chalk@^2.3.0, chalk@^2.4.0:
+chalk@^2.4.0:
   version "2.4.2"
   resolved "https://registry.yarnpkg.com/chalk/-/chalk-2.4.2.tgz#cd42541677a54333cf541a49108c1432b44c9424"
   integrity sha512-Mti+f9lpJNcwF4tWV8/OrTTtF1gZi+f8FqlyAdouralcFWFQWF2+NgCHShjkCb+IFBLq9buZwE1xckQU4peSuQ==
@@ -2900,7 +2877,7 @@ lodash.debounce@^4.0.8:
   resolved "https://registry.yarnpkg.com/lodash.debounce/-/lodash.debounce-4.0.8.tgz#82d79bff30a67c4005ffd5e2515300ad9ca4d7af"
   integrity sha512-FT1yDzDYEoYWhnSGnpE/4Kj1fLZkDFyqRb7fNt6FdYOSxlUWAtp42Eh6Wb0rGIv/m9Bgo7x4GhQbm5Ys4SG5ow==
 
-"lodash@4.6.1 || ^4.16.1", lodash@^4.14.0, lodash@^4.17.15, lodash@^4.17.21:
+lodash@^4.14.0, lodash@^4.17.15, lodash@^4.17.21:
   version "4.18.1"
   resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.18.1.tgz#ff2b66c1f6326d59513de2407bf881439812771c"
   integrity sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==
@@ -3881,10 +3858,10 @@ testcafe-selector-generator@^0.1.0:
   resolved "https://registry.yarnpkg.com/testcafe-selector-generator/-/testcafe-selector-generator-0.1.0.tgz#852c86f71565e5d9320da625c2260d040cbed786"
   integrity sha512-MTw+RigHsEYmFgzUFNErDxui1nTYUk6nm2bmfacQiKPdhJ9AHW/wue4J/l44mhN8x3E8NgOUkHHOI+1TDFXiLQ==
 
-testcafe@^3.7.7:
-  version "3.7.7"
-  resolved "https://registry.yarnpkg.com/testcafe/-/testcafe-3.7.7.tgz#073a8e43066808cb4fb38642bb790a1762722d17"
-  integrity sha512-oPtyHFhgWF5olc2Ao6huPYvHPVJKlwjJZPeMyP6caTgs9j318mMsHRh2yz3Lb4UtZ3BJo/FSWPaNuJ8wAckBBA==
+testcafe@^3.7.9:
+  version "3.7.9"
+  resolved "https://registry.yarnpkg.com/testcafe/-/testcafe-3.7.9.tgz#b37c730e4f23d62c399bff07c6e7d4b9b97e0d2a"
+  integrity sha512-PvDXodDMIxMWFm1/piQ7ucP7jHkrJ8TP6dOItZchkizeHd+lhitAh+VsD5oZSnPzGDfAxh6xbmTmey9a6TDAQg==
   dependencies:
     "@babel/core" "^7.23.2"
     "@babel/plugin-proposal-decorators" "^7.23.2"
@@ -3903,8 +3880,6 @@ testcafe@^3.7.7:
     "@babel/preset-flow" "^7.22.15"
     "@babel/preset-react" "^7.22.15"
     "@babel/runtime" "^7.23.2"
-    "@devexpress/bin-v8-flags-filter" "^1.3.0"
-    "@devexpress/callsite-record" "^4.1.6"
     "@types/node" "20.14.5"
     address "^2.0.2"
     async-exit-hook "^1.1.2"
@@ -3913,7 +3888,7 @@ testcafe@^3.7.7:
     bowser "^2.8.1"
     callsite "^1.0.0"
     chai "4.3.4"
-    chalk "^2.3.0"
+    chalk "^2.4.0"
     chrome-remote-interface "^0.32.2"
     coffeescript "^2.3.1"
     commander "^8.3.0"
@@ -3932,6 +3907,7 @@ testcafe@^3.7.7:
     globby "^11.0.4"
     graceful-fs "^4.1.11"
     graphlib "^2.1.5"
+    highlight-es "^1.0.0"
     http-status-codes "^2.2.0"
     humanize-duration "^3.25.0"
     import-lazy "^3.1.0"
@@ -3954,6 +3930,7 @@ testcafe@^3.7.7:
     parse5 "^1.5.0"
     pify "^2.3.0"
     pinkie "^2.0.4"
+    pinkie-promise "^2.0.0"
     pngjs "^3.3.1"
     pretty-hrtime "^1.0.3"
     promisify-event "^1.0.0"
