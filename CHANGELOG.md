@@ -1,6 +1,13 @@
 <!-- REMINDER: While updating changelog, also remember to update
 the version in kukkuu/__init.py__ -->
 
+## [4.0.1](https://github.com/City-of-Helsinki/kukkuu/compare/kukkuu-v4.0.0...kukkuu-v4.0.1) (2026-12-15)
+
+
+### Dependencies
+
+* Bump django from 5.2.17 to 5.2.20 ([5b05a5e](https://github.com/City-of-Helsinki/kukkuu/commit/5b05a5e07d7fba80bcfd63873e789e91e798a367))
+
 ## [4.0.0](https://github.com/City-of-Helsinki/kukkuu/compare/kukkuu-v3.21.12...kukkuu-v4.0.0) (2026-12-09)
 
 
