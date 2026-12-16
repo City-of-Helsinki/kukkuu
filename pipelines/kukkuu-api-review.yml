@@ -43,13 +43,11 @@ resources:
 extends:
   # Filename in Azure DevOps Repository
   template: components/kukkuu-api/pipelines/kukkuu-api-review.yml@kukkuu-pipelines
-  parameters:
+  # parameters:
     # Application build arguments and config map values as key value pairs.
     # Does not contain all buildArguments or configMap values, the rest located in kukkuu-pipelines
     # The values here will override the values defined in the kukkuu-pipelines repository
     # buildArgs:
-    configMap: # pod environment variables
-      DEBUG: 1
-      ADD_DEFAULT_LANGUAGES: 1
-      TOKEN_AUTH_BROWSER_TEST_ENABLED: 1
-      TOKEN_AUTH_BROWSER_TEST_JWT_ISSUER: https://kukkuu-ui.dev.hel.ninja,https://kukkuu-admin.dev.hel.ninja
+    #   DEBUG: 1
+    # configMap: # pod environment variables
+    #   DEBUG: 1
