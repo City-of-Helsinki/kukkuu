@@ -1,6 +1,13 @@
 <!-- REMINDER: While updating changelog, also remember to update
 the version in kukkuu/__init.py__ -->
 
+## [4.0.2](https://github.com/City-of-Helsinki/kukkuu/compare/kukkuu-v4.0.1...kukkuu-v4.0.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **browser-tests:** Bump TestCafe to 3.7.9 ([f6ff7a7](https://github.com/City-of-Helsinki/kukkuu/commit/f6ff7a7190fea11481b6a56a6a4eaa800391fa6e))
+
 ## [4.0.1](https://github.com/City-of-Helsinki/kukkuu/compare/kukkuu-v4.0.0...kukkuu-v4.0.1) (2026-12-15)
 
 
